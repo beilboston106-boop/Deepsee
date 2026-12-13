@@ -30,6 +30,7 @@ import { WorldMapModal } from './components/WorldMapModal';
 import { SpeciesModal } from './components/SpeciesModal';
 import { GameModals } from './components/GameModals';
 import { LoadingScreen } from './components/LoadingScreen';
+import { AudioLevels, AudioSliders } from './components/AudioSliders';
 
 const EXPLORE_ORIGINS = OCEAN_LANDMARKS;
 const WARP_SCALES = [
@@ -62,6 +63,7 @@ export default function App() {
   const [pendingMode, setPendingMode] = useState<GameMode>('voyage');
   const [cameraMode, setCameraMode] = useState<CameraMode>('third');
   const [muted, setMuted] = useState(false);
+  const [audioLevels, setAudioLevels] = useState<AudioLevels>({ music: 0.75, effects: 0.8 });
   const [mapOpen, setMapOpen] = useState(false);
   const [speciesModalOpen, setSpeciesModalOpen] = useState(false);
   const [hudHidden, setHudHidden] = useState(false);
@@ -71,7 +73,6 @@ export default function App() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const engineRef = useRef<WorldEngineHandle | null>(null);
-  const autoFsAttemptedRef = useRef(false);
 
   const initialSim = useMemo(
     () =>
@@ -119,31 +120,12 @@ export default function App() {
     document.body.dataset.state = phase;
   }, [phase]);
 
-  // Automatic Fullscreen on first user interaction (zero console warnings on initial mount)
   useEffect(() => {
-    const syncFs = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
-    };
-    document.addEventListener('fullscreenchange', syncFs);
-
-    const onFirstGesture = (ev: Event) => {
-      if (autoFsAttemptedRef.current || !ev.isTrusted) return;
-      autoFsAttemptedRef.current = true;
-      if (!autostart) {
-        tryEnterFullscreen();
-      }
-      window.removeEventListener('pointerdown', onFirstGesture);
-      window.removeEventListener('keydown', onFirstGesture);
-    };
-    window.addEventListener('pointerdown', onFirstGesture, { passive: true });
-    window.addEventListener('keydown', onFirstGesture);
-
-    return () => {
-      document.removeEventListener('fullscreenchange', syncFs);
-      window.removeEventListener('pointerdown', onFirstGesture);
-      window.removeEventListener('keydown', onFirstGesture);
-    };
-  }, [autostart]);
+    const syncFullscreen = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    syncFullscreen();
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    return () => document.removeEventListener('fullscreenchange', syncFullscreen);
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -185,7 +167,6 @@ export default function App() {
 
   const startGame = useCallback(
     (mode: GameMode, overrideSpecies?: MarineSpecies) => {
-      tryEnterFullscreen();
       const sp = overrideSpecies || selectedSpecies;
       const depth = mode === 'escape' ? selectedOrigin.spawnDepthM : Math.min(45, Math.round(selectedOrigin.seafloorDepthM * 0.25));
       engineRef.current?.resetRun(sp, selectedOrigin.lat, selectedOrigin.lon, depth, mode);
@@ -200,17 +181,22 @@ export default function App() {
     [selectedSpecies, selectedOrigin],
   );
 
+  const openPicker = useCallback((mode: GameMode) => {
+    setPendingMode(mode);
+    setSpeciesModalOpen(true);
+  }, []);
+
   const handleLoadingComplete = useCallback(() => {
     setPhase('playing');
   }, []);
 
-  // Global keyboard shortcuts (Title Enter, Pause Esc/P, Map M, Species Tab, View V, Swim Stroke B, Sonar F, HUD H)
+  // Global keyboard shortcuts (Title Enter, Pause Esc/P, Map M, Explorer E, View V, Swim Stroke B, Sonar F, HUD H)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (phase === 'title') {
-        if (e.code === 'Enter' && !speciesModalOpen && !mapOpen) {
+        if (e.code === 'Enter' && !speciesModalOpen && !mapOpen && e.target === document.body) {
           e.preventDefault();
-          startGame('voyage');
+          openPicker('voyage');
         } else if (e.code === 'KeyV') {
           toggleCameraMode();
         }
@@ -244,8 +230,7 @@ export default function App() {
       if (phase === 'playing') {
         if (e.code === 'KeyM') {
           setMapOpen((v) => !v);
-        } else if (e.code === 'Tab') {
-          e.preventDefault();
+        } else if (e.code === 'KeyE' && !mapOpen) {
           setSpeciesModalOpen((v) => !v);
         } else if (e.code === 'KeyV') {
           toggleCameraMode();
@@ -260,13 +245,13 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [phase, mapOpen, speciesModalOpen, startGame, toggleCameraMode]);
+  }, [phase, mapOpen, speciesModalOpen, openPicker, toggleCameraMode]);
 
   const handleSpeciesSwitch = useCallback(
     (sp: MarineSpecies) => {
       setSelectedSpecies(sp);
       engineRef.current?.switchSpecies(sp);
-      showToast(`Exploring as ${sp.name} (${sp.burstSpeedKmh} km/h max)`);
+      showToast(`Exploring as ${sp.name}`);
     },
     [showToast],
   );
@@ -313,6 +298,9 @@ export default function App() {
         cameraMode={cameraMode}
         initialSim={initialSim}
         muted={muted}
+        musicVolume={audioLevels.music}
+        effectsVolume={audioLevels.effects}
+        pickerOpen={speciesModalOpen}
         onTelemetry={setTelemetry}
         onBreachEvent={handleBreachEvent}
         onCrushedEvent={handleCrushedEvent}
@@ -326,223 +314,49 @@ export default function App() {
 
       {/* TITLE SCREEN OVERLAY (No bottom bar blocking ocean/fish) */}
       {phase === 'title' && (
-        <div className="fixed inset-0 z-20 pointer-events-none flex items-start justify-between p-4 sm:p-6 md:p-10">
-          {/* Left-Side Explorer Configurator & Species Roster */}
-          <div className="max-w-xl pointer-events-auto flex flex-col gap-4 rounded-2xl bg-[#020812]/84 border border-cyan-400/20 p-5 md:p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3.5">
-                <svg
-                  viewBox="0 0 64 64"
-                  className="w-11 h-11 shrink-0"
-                  aria-hidden="true"
-                >
-                  <circle
-                    cx="32"
-                    cy="32"
-                    r="29"
-                    fill="#05182e"
-                    stroke="#38bdf8"
-                    strokeWidth="2.5"
-                  />
-                  <path
-                    d="M14 34 C22 22, 38 18, 52 30 C42 36, 30 40, 14 34 Z"
-                    fill="#38bdf8"
-                  />
-                  <path d="M16 34 L8 25 L11 34 L8 43 Z" fill="#7dd3fc" />
-                  <path d="M28 24 L34 11 L40 24 Z" fill="#0284c7" />
-                  <circle cx="43" cy="29" r="2" fill="#020812" />
-                </svg>
-                <div>
-                  <h1 className="font-display text-3xl md:text-4xl font-extrabold tracking-tight text-white leading-none">
-                    ABYSSAL RUN
-                  </h1>
-                  <p className="text-xs md:text-sm text-cyan-200/90 mt-1">
-                    Explore Earth’s real oceans as any marine animal or diver—at authentic speeds, in 1st-person, 3rd-person, or VR.
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={handleToggleVR}
-                  data-testid="vr-toggle-btn"
-                  aria-label="Toggle VR Mode"
-                  title="Enter WebXR VR Mode"
-                  className="px-2.5 py-2 rounded-lg bg-[#071629] border border-cyan-400/25 hover:border-cyan-300 text-cyan-200 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                >
-                  <Glasses className="w-4 h-4 text-cyan-300" />
-                  <span>{vrActive ? 'Exit VR' : 'VR'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={toggleFullscreen}
-                  aria-label="Toggle Fullscreen"
-                  data-testid="fullscreen-btn"
-                  className="p-2 rounded-lg bg-[#071629] border border-cyan-400/25 hover:border-cyan-300 text-cyan-200 transition-colors"
-                >
-                  {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            {/* Interactive Character Selection Roster (Marine Animals + Oceanic Free-Diver) */}
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center justify-between text-xs text-slate-300">
-                <span className="font-medium">Choose Explorer (Animal or Swimmer)</span>
-                <span className="text-cyan-300 font-mono-tabular">
-                  {selectedSpecies.category}
-                </span>
-              </div>
-              <div
-                className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[192px] overflow-y-auto pr-1"
-                role="listbox"
-                aria-label="Choose Explorer"
-              >
-                {MARINE_SPECIES.map((sp) => {
-                  const isSelected = sp.id === selectedSpecies.id;
-                  return (
-                    <button
-                      key={sp.id}
-                      type="button"
-                      role="option"
-                      aria-selected={isSelected}
-                      onClick={() => {
-                        setSelectedSpecies(sp);
-                        engineRef.current?.switchSpecies(sp);
-                      }}
-                      className={`text-left px-3 py-2 rounded-lg border transition-colors flex items-center justify-between gap-2 ${
-                        isSelected
-                          ? 'border-cyan-400 bg-cyan-500/18 text-white'
-                          : 'border-slate-800 bg-[#061324]/90 text-slate-300 hover:border-cyan-400/45 hover:text-white'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span
-                          className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/30"
-                          style={{ backgroundColor: sp.primaryColor }}
-                        />
-                        <span className="text-xs font-semibold truncate">{sp.name}</span>
-                      </div>
-                      <span className="text-[11px] font-mono-tabular text-cyan-300 shrink-0">
-                        {sp.burstSpeedKmh} km/h
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Origin & Camera Perspective Pickers */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="title-origin-select"
-                  className="text-xs font-medium text-slate-300"
-                >
-                  Ocean Destination
-                </label>
-                <select
-                  id="title-origin-select"
-                  value={selectedOrigin.id}
-                  onChange={(e) => handleOriginChange(e.target.value)}
-                  className="w-full rounded-lg border border-cyan-400/25 bg-[#071629] px-3 py-2 text-xs text-white focus:outline-none focus:ring-2 focus:ring-cyan-400"
-                >
-                  {EXPLORE_ORIGINS.map((lm) => (
-                    <option key={lm.id} value={lm.id}>
-                      {lm.name} ({lm.region})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                <span className="text-xs font-medium text-slate-300">
-                  Camera Perspective
-                </span>
-                <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#071629] border border-cyan-400/25">
-                  <button
-                    type="button"
-                    onClick={() => setCameraMode('third')}
-                    className={`py-1.5 px-2 rounded text-xs font-semibold transition-colors whitespace-nowrap ${
-                      cameraMode === 'third'
-                        ? 'bg-cyan-400 text-slate-950'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    3rd Person
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCameraMode('first')}
-                    className={`py-1.5 px-2 rounded text-xs font-semibold transition-colors whitespace-nowrap ${
-                      cameraMode === 'first'
-                        ? 'bg-cyan-400 text-slate-950'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    1st Person
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Active Explorer Biological Readout */}
-            <div className="rounded-lg bg-[#061324] border border-slate-800 px-3.5 py-2.5 flex items-center justify-between gap-4 text-xs font-mono-tabular">
-              <div>
-                <div className="text-slate-400">Top Speed</div>
-                <div className="text-cyan-300 font-bold text-sm">
-                  {selectedSpecies.burstSpeedKmh} km/h
-                </div>
-              </div>
-              <div>
-                <div className="text-slate-400">Habitat Range</div>
-                <div className="text-white font-bold text-sm">
-                  0 – {selectedSpecies.maxSafeDepthM.toLocaleString()} m
-                </div>
-              </div>
-              <div>
-                <div className="text-slate-400">Length</div>
-                <div className="text-white font-bold text-sm">
-                  {selectedSpecies.lengthM} m
-                </div>
-              </div>
-            </div>
-
-            {/* Primary & Secondary Launch Actions */}
-            <div className="flex flex-wrap items-center gap-3 pt-0.5">
-              <button
-                type="button"
-                data-start="true"
-                onClick={() => startGame('voyage')}
-                className="px-5 py-2.5 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-bold text-sm md:text-base transition-colors whitespace-nowrap shrink-0"
-              >
-                Begin Ocean Exploration
-              </button>
-              <button
-                type="button"
-                onClick={() => startGame('escape')}
-                className="px-4 py-2.5 rounded-xl border border-cyan-400/35 hover:bg-cyan-400/10 text-cyan-100 font-semibold text-sm transition-colors whitespace-nowrap shrink-0"
-              >
-                Deep-Sea Ascent Journey
-              </button>
-            </div>
-
-            <div className="text-[11px] text-slate-400 leading-relaxed pt-0.5 border-t border-slate-800/80">
-              WASD / Arrows Swim · Space / C Rise &amp; Dive · Shift Surge · B Stroke · V 1st/3rd View · M World Map · H Hide HUD
-            </div>
+        <div className="deepsee-title">
+          <div className="deepsee-title-tools">
+            <button type="button" className="explorer-icon" onClick={handleToggleVR} data-testid="vr-toggle-btn" aria-label="Toggle VR mode" title={vrActive ? 'Exit VR' : 'Enter VR'}>
+              <Glasses size={19} />
+            </button>
+            <button type="button" className="explorer-icon" onClick={toggleFullscreen} data-testid="fullscreen-btn" aria-label="Toggle fullscreen">
+              {isFullscreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
+            </button>
           </div>
+          <main className="deepsee-title-menu">
+            <h1>Abyssal Run</h1>
+            <div className="deepsee-title-actions">
+              <button type="button" className="deepsee-primary" onClick={() => openPicker('voyage')}>Choose explorer</button>
+              <button type="button" className="deepsee-secondary" onClick={() => openPicker('escape')}>Deep-sea ascent</button>
+            </div>
+            <details className="deepsee-settings">
+              <summary>Settings</summary>
+              <div className="deepsee-settings-options">
+                <label>
+                  Dive site
+                  <select value={selectedOrigin.id} onChange={(event) => handleOriginChange(event.currentTarget.value)}>
+                    {EXPLORE_ORIGINS.map((origin) => <option key={origin.id} value={origin.id}>{origin.name}</option>)}
+                  </select>
+                </label>
+                <label>
+                  Camera
+                  <select value={cameraMode} onChange={(event) => setCameraMode(event.currentTarget.value === 'first' ? 'first' : 'third')}>
+                    <option value="third">Third person</option>
+                    <option value="first">First person</option>
+                  </select>
+                </label>
+                <AudioSliders levels={audioLevels} onChange={setAudioLevels} />
+              </div>
+            </details>
+          </main>
         </div>
       )}
 
-      {/* FIFA-STYLE LIVE 3D WALKOUT INTRO OVERLAY */}
+      {/* Short in-engine dive introduction */}
       <LoadingScreen
         open={phase === 'loading'}
-        mode={pendingMode}
-        species={selectedSpecies}
+        speciesName={selectedSpecies.name}
         originName={selectedOrigin.name}
-        originDepthM={selectedOrigin.spawnDepthM}
-        cameraMode={cameraMode}
-        onToggleCameraMode={toggleCameraMode}
         onComplete={handleLoadingComplete}
       />
 
@@ -802,8 +616,16 @@ export default function App() {
       {/* EXPLORER SWITCHER MODAL */}
       <SpeciesModal
         open={speciesModalOpen}
-        activeSpeciesId={telemetry.speciesId}
-        onSelect={handleSpeciesSwitch}
+        activeSpeciesId={phase === 'title' ? selectedSpecies.id : telemetry.speciesId}
+        action={phase === 'title' ? 'Dive' : 'Switch explorer'}
+        onSelect={(species) => {
+          if (phase === 'title') {
+            setSelectedSpecies(species);
+            startGame(pendingMode, species);
+          } else {
+            handleSpeciesSwitch(species);
+          }
+        }}
         onClose={() => setSpeciesModalOpen(false)}
       />
 
@@ -811,6 +633,8 @@ export default function App() {
       <GameModals
         phase={phase}
         telemetry={telemetry}
+        audioLevels={audioLevels}
+        onAudioChange={setAudioLevels}
         onResume={() => setPhase('playing')}
         onRestart={() => startGame('voyage')}
         onContinueVoyage={() => {

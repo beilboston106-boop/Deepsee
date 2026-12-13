@@ -91,7 +91,12 @@ function buildBodyGeometry(species: MarineSpecies): {
       r = Math.max(0.052, front);
     } else if (species.id === 'manta') {
       r = Math.sin(t * Math.PI) * 0.28;
-    } else if (species.id === 'mako' || species.id === 'greenland_shark') {
+    } else if (species.id === 'mako') {
+      // The pointed rostrum expands gradually into the shoulder, then tapers to a narrow keel.
+      const shoulder = 0.32 * Math.sin(Math.pow(t, 0.79) * Math.PI);
+      const tailKeel = 0.042 * THREE.MathUtils.smoothstep(t, 0.83, 1.0);
+      r = shoulder + tailKeel;
+    } else if (species.id === 'greenland_shark') {
       const snout =
         t < 0.18
           ? Math.pow(t / 0.18, 0.68) * 0.29
@@ -128,6 +133,14 @@ function buildBodyGeometry(species: MarineSpecies): {
   } else if (species.id === 'orca') {
     zScale = 1.18;
     geo.scale(0.92, 1.02, zScale);
+  } else if (species.id === 'mako') {
+    geo.scale(0.75, 0.98, zScale);
+    const positions = geo.attributes.position;
+    for (let i = 0; i < positions.count; i++) {
+      const z = positions.getZ(i);
+      const snoutDrop = 0.065 * (1 - THREE.MathUtils.smoothstep(z, -1.14, -0.61));
+      positions.setY(i, positions.getY(i) - snoutDrop);
+    }
   } else if (species.id === 'anglerfish') {
     zScale = 0.78;
     geo.scale(1.06, 1.0, zScale);
@@ -309,6 +322,7 @@ export function buildProceduralFish(
   const disposableGeos: THREE.BufferGeometry[] = [];
   const disposableMats: THREE.Material[] = [];
 
+  const isMako = species.id === 'mako';
   const isMammal = species.id === 'orca' || species.id === 'sperm_whale';
   const isSharkOrRay =
     species.id === 'mako' || species.id === 'greenland_shark' || species.id === 'manta';
@@ -329,7 +343,7 @@ export function buildProceduralFish(
         ? 0.34
         : 0.44,
     metalness: species.id === 'oarfish' || species.id === 'tuna' ? 0.36 : 0.04,
-    clearcoat: 0.92,
+    clearcoat: isMako ? 0.42 : 0.92,
     clearcoatRoughness: isMammal ? 0.12 : 0.16,
     iridescence:
       species.id === 'sailfish' || species.id === 'oarfish' || species.id === 'tuna'
@@ -413,8 +427,8 @@ export function buildProceduralFish(
   bodyGroup.add(bodyMesh);
 
   // 2. Recessed Realistic Marine Eyes (low-profile dark cornea + iris flush on head contour)
-  const irisGeo = new THREE.SphereGeometry(species.id === 'anglerfish' ? 0.044 : 0.036, 14, 14);
-  const pupilGeo = new THREE.SphereGeometry(species.id === 'anglerfish' ? 0.026 : 0.022, 12, 12);
+  const irisGeo = new THREE.SphereGeometry(isMako ? 0.024 : species.id === 'anglerfish' ? 0.044 : 0.036, 14, 14);
+  const pupilGeo = new THREE.SphereGeometry(isMako ? 0.017 : species.id === 'anglerfish' ? 0.026 : 0.022, 12, 12);
   disposableGeos.push(irisGeo, pupilGeo);
 
   const eyeOffsetZ =
@@ -424,8 +438,8 @@ export function buildProceduralFish(
         ? -0.96
         : species.id === 'orca'
           ? -0.78
-          : species.id === 'mako'
-            ? -0.82
+          : isMako
+            ? -0.73
             : -0.76;
   const eyeOffsetX =
     species.id === 'sunfish'
@@ -436,8 +450,8 @@ export function buildProceduralFish(
           ? 0.22
           : species.id === 'orca'
             ? 0.19
-            : 0.138;
-  const eyeOffsetY = species.id === 'manta' ? 0.024 : 0.055;
+            : isMako ? 0.143 : 0.138;
+  const eyeOffsetY = species.id === 'manta' ? 0.024 : isMako ? 0.015 : 0.055;
 
   for (const side of [-1, 1]) {
     const iris = new THREE.Mesh(irisGeo, irisMat);
@@ -553,6 +567,17 @@ export function buildProceduralFish(
       [0.68, 0.14],
       [0.74, -0.04],
     ];
+  } else if (isMako) {
+    dorsalPts = [
+      [-0.30, -0.06],
+      [-0.15, 0.13],
+      [-0.02, 0.42],
+      [0.10, 0.58],
+      [0.13, 0.49],
+      [0.12, 0.22],
+      [0.23, 0.02],
+      [0.26, -0.06],
+    ];
   } else if (species.id === 'orca') {
     // Tall curved falcate Orca dorsal fin
     dorsalPts = [
@@ -594,7 +619,7 @@ export function buildProceduralFish(
   dorsalGeo.rotateY(-Math.PI / 2);
   disposableGeos.push(dorsalGeo);
   const dorsalFin = new THREE.Mesh(dorsalGeo, finMat);
-  dorsalFin.position.set(0, species.id === 'sunfish' ? 0.68 : 0.22, 0.05);
+  dorsalFin.position.set(0, species.id === 'sunfish' ? 0.68 : isMako ? 0.275 : 0.22, isMako ? -0.02 : 0.05);
   dorsalFin.visible = species.id !== 'sperm_whale' && species.id !== 'manta';
   bodyGroup.add(dorsalFin);
 
@@ -646,6 +671,17 @@ export function buildProceduralFish(
       [0.52, -0.44],
       [-0.04, -0.36],
     ];
+  } else if (isMako) {
+    wingPts = [
+      [-0.06, 0.11],
+      [0.22, -0.01],
+      [0.49, -0.17],
+      [0.78, -0.34],
+      [0.74, -0.39],
+      [0.46, -0.31],
+      [0.15, -0.18],
+      [-0.05, -0.12],
+    ];
   } else if (isMammal) {
     // Broad paddle-shaped cetacean flippers
     wingPts = [
@@ -675,7 +711,7 @@ export function buildProceduralFish(
   rightWingMesh.scale.x = -1;
 
   const pecAnchorX = species.id === 'manta' ? 0.34 : isMammal ? 0.2 : 0.14;
-  const pecAnchorZ = species.id === 'manta' ? -0.18 : -0.34;
+  const pecAnchorZ = species.id === 'manta' ? -0.18 : isMako ? -0.24 : -0.34;
   leftPectoral.position.set(pecAnchorX, -0.08, pecAnchorZ);
   rightPectoral.position.set(-pecAnchorX, -0.08, pecAnchorZ);
   if (species.id !== 'manta') {
@@ -734,6 +770,14 @@ export function buildProceduralFish(
     tailGeo = new THREE.ConeGeometry(0.028, 1.45, 10);
     tailGeo.rotateX(Math.PI / 2);
     tailGeo.translate(0, 0, 0.68);
+  } else if (isMako) {
+    tailGeo = createSculptedFin([
+      [-0.07, 0.043], [0.12, 0.26], [0.29, 0.54], [0.46, 0.69],
+      [0.48, 0.59], [0.32, 0.25], [0.23, 0.09], [0.22, -0.05],
+      [0.33, -0.25], [0.40, -0.53], [0.34, -0.58],
+      [0.20, -0.39], [0.03, -0.15], [-0.07, -0.046],
+    ], 0.032, 32);
+    tailGeo.rotateY(-Math.PI / 2);
   } else {
     const caudalPts: Array<[number, number]> = [
       [-0.04, 0.06],
