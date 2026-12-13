@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { createSunlitReef, reefBedHeight } from './sunlitReef';
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
@@ -11,6 +12,7 @@ import {
   getOceanInfo,
   haversineDistanceKm,
   OCEAN_LANDMARKS,
+  isSunlitReefSite,
 } from '../world/earthOcean';
 import { kmhToKnots, MarineSpecies } from '../world/species';
 import {
@@ -97,6 +99,9 @@ const _mat4 = new THREE.Matrix4();
 const _colorA = new THREE.Color();
 const _colorB = new THREE.Color();
 const _colorShallow = new THREE.Color('#236e7d');
+const _colorReef = new THREE.Color('#155f97');
+const _reefLight = new THREE.Color('#d7f2fc');
+const _openWaterLight = new THREE.Color('#5eead4');
 const _colorTwilight = new THREE.Color('#0d253c');
 const _colorAbyss = new THREE.Color('#040a14');
 const _colorSurfaceSky = new THREE.Color('#6ec6f5');
@@ -175,7 +180,7 @@ export function OceanWorldCanvas({
     renderer.toneMappingExposure = 1.15;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     renderer.xr.enabled = true;
     renderer.xr.setReferenceSpaceType('local');
@@ -397,6 +402,8 @@ export function OceanWorldCanvas({
     const seabedMesh = new THREE.Mesh(seabedGeo, seabedMat);
     seabedMesh.receiveShadow = true;
     scene.add(seabedMesh);
+    const reef = createSunlitReef(textures, isSoftwareGl);
+    scene.add(reef.group);
 
     // Hydrothermal Vents & Sculpted Craggy Basalt Rock Formations
     const spireCount = 34;
@@ -1029,7 +1036,7 @@ export function OceanWorldCanvas({
       composer.addPass(bloomPass);
       vignettePass = new ShaderPass(VignetteShader);
       vignettePass.uniforms['offset'].value = 0.94;
-      vignettePass.uniforms['darkness'].value = 0.28;
+      vignettePass.uniforms['darkness'].value = 1.0;
       composer.addPass(vignettePass);
       outputPass = new OutputPass();
       composer.addPass(outputPass);
@@ -1095,9 +1102,14 @@ export function OceanWorldCanvas({
       prevPhase = currentPhase;
 
       const showcaseMode = currentPhase === 'title' || currentPhase === 'loading';
-      const displayY = currentPhase === 'title' ? -28 : currentPhase === 'loading' ? -22 : playerWorldPos.y;
+      const reefSite = isSunlitReefSite(sim.lat, sim.lon);
+      const reefVisible = reefSite && Math.hypot(playerWorldPos.x, playerWorldPos.z) < 147;
+      const displayY = currentPhase === 'title' ? (reefVisible ? -7.8 : -28)
+        : currentPhase === 'loading' ? (reefVisible ? -8 : -22)
+        : playerWorldPos.y;
 
       if (currentPhase === 'title') {
+        fishRig.root.visible = true;
         elapsed += dt;
         // Hero 3/4 side-profile showcase in sunlit-twilight reef shelf (title configurator sits on left)
         animateFishRig(fishRig, sim.species, elapsed, 4.5, false);
@@ -1111,7 +1123,12 @@ export function OceanWorldCanvas({
           playerWorldPos.z + viewDist,
         );
         camera.position.copy(camPos);
-        camera.lookAt(playerWorldPos.x - 1.75, displayY - 0.45, playerWorldPos.z);
+        if (reefVisible) {
+          camera.position.set(1.3 + Math.sin(elapsed * 0.32) * 0.7, -6.7, 7.7);
+          camera.lookAt(-1.8, -12.7, -18);
+        } else {
+          camera.lookAt(playerWorldPos.x - 1.75, displayY - 0.45, playerWorldPos.z);
+        }
 
         for (let i = 0; i < pickupCount; i++) {
           const p = pickupPositions[i];
@@ -1135,6 +1152,7 @@ export function OceanWorldCanvas({
         audio.updateAmbience(28, 3.0, false, true);
         wasShowcase = true;
       } else if (currentPhase === 'loading') {
+        fishRig.root.visible = true;
         // FIFA-Style Live 3D Walkout / Flyover Introduction across sunlit ocean & escort pod
         elapsed += dt;
         introElapsed += dt;
@@ -1305,8 +1323,15 @@ export function OceanWorldCanvas({
         );
 
         playerWorldPos.x += stepOut.localDeltaX;
-        playerWorldPos.y = -sim.depthM;
         playerWorldPos.z += stepOut.localDeltaZ;
+        if (reefVisible) {
+          const bottomDepth = -reefBedHeight(playerWorldPos.x, playerWorldPos.z) - 0.8;
+          if (sim.depthM > bottomDepth) {
+            sim.depthM = bottomDepth;
+            sim.verticalVelMps = Math.max(0, sim.verticalVelMps);
+          }
+        }
+        playerWorldPos.y = -sim.depthM;
 
         if (stepOut.justBreached) {
           audio.playSurfaceBreach();
@@ -1418,7 +1443,7 @@ export function OceanWorldCanvas({
           _eulerA.set(0, -sim.headingRad, 0, 'YXZ');
           playerCamRig.quaternion.setFromEuler(_eulerA);
         } else {
-          fishRig.root.visible = true;
+          fishRig.root.visible = cameraModeRef.current !== 'first' || !reefVisible;
           playerCamRig.position.set(0, 0, 0);
           playerCamRig.quaternion.identity();
 
@@ -1489,12 +1514,16 @@ export function OceanWorldCanvas({
       }
 
       // === Update Shared World Visuals (Depth Lighting, Surface, Seabed, Particles, Beacon) ===
-      const depth = showcaseMode ? (currentPhase === 'loading' ? 22 : 28) : Math.max(0, sim.depthM);
+      const depth = showcaseMode ? -displayY : Math.max(0, sim.depthM);
       const aboveWater = camera.position.y > 0.1 && !renderer.xr.isPresenting;
       const waterDepth = renderer.xr.isPresenting ? depth : Math.max(0, -camera.position.y);
       waterBackdrop.visible = !aboveWater;
       waterBackdrop.position.copy(renderer.xr.isPresenting ? playerCamRig.position : camera.position);
       waterBackdrop.material.uniforms.surfaceLight.value = Math.exp(-waterDepth / 65);
+      jellyMesh.visible = !reefVisible;
+      tentacleMesh.visible = !reefVisible;
+      pickupsMesh.visible = !reefVisible;
+      updraftMesh.visible = !reefVisible;
       jellyMat.emissiveIntensity = THREE.MathUtils.smoothstep(depth, 150, 700) * 0.38;
       const deepFauna = !showcaseMode && depth >= 185;
       for (const stalker of stalkers) stalker.group.visible = deepFauna;
@@ -1507,6 +1536,7 @@ export function OceanWorldCanvas({
         scene.background = _colorSurfaceSky;
         (scene.fog as THREE.FogExp2).color.copy(_colorSurfaceSky);
         (scene.fog as THREE.FogExp2).density = 0.0018;
+        hemiLight.color.copy(_openWaterLight);
         hemiLight.intensity = 1.4;
         sunLight.color.set('#fff2d6');
         sunLight.intensity = 3.0;
@@ -1517,15 +1547,16 @@ export function OceanWorldCanvas({
         sky.visible = false;
         const twilight = 1 - Math.exp(-waterDepth / 105);
         const midnight = THREE.MathUtils.smoothstep(waterDepth, 215, 1050);
-        _colorA.copy(_colorShallow).lerp(_colorTwilight, twilight).lerp(_colorAbyss, midnight);
+        _colorA.copy(reefVisible ? _colorReef : _colorShallow).lerp(_colorTwilight, twilight).lerp(_colorAbyss, midnight);
         scene.background = _colorA;
         (scene.fog as THREE.FogExp2).color.copy(_colorA);
-        (scene.fog as THREE.FogExp2).density = 0.009 + midnight * 0.004;
+        (scene.fog as THREE.FogExp2).density = (reefVisible ? 0.016 : 0.009) + midnight * 0.004;
 
         // Approximate wavelength-dependent attenuation, with local fill for visibility below the photic zone.
         sunLight.color.setRGB(0.22 + redLight * 0.78, 0.53 + greenLight * 0.38, 0.91);
-        sunLight.intensity = blueLight * 2.7;
-        hemiLight.intensity = 0.08 + blueLight * 1.1;
+        sunLight.intensity = blueLight * (reefVisible ? 3.4 : 2.7);
+        hemiLight.color.copy(reefVisible ? _reefLight : _openWaterLight);
+        hemiLight.intensity = 0.08 + blueLight * (reefVisible ? 1.55 : 1.1);
         scene.environmentIntensity = 0.1 + blueLight * 0.78;
         heroLight.intensity = 1.9 + midnight * 1.7;
         heroRimLight.intensity = 1.5 + midnight * 0.65;
@@ -1549,7 +1580,10 @@ export function OceanWorldCanvas({
       godRayGroup.visible = waterDepth < 145;
 
       const info = getOceanInfo(sim.lat, sim.lon, sim.depthM);
-      const floorY = showcaseMode ? -41 : -Math.max(40, info.seafloorDepthM);
+      const floorY = showcaseMode ? -41 : -Math.max(24, info.seafloorDepthM);
+      if (vignettePass) vignettePass.enabled = !reefVisible;
+      reef.update(elapsed, reefVisible);
+      seabedMesh.visible = !reefVisible;
       seabedMesh.position.set(activeFocusX, floorY, activeFocusZ);
       if (seabedMat.userData.shader) {
         seabedMat.userData.shader.uniforms.uTime.value = elapsed;
@@ -1593,8 +1627,8 @@ export function OceanWorldCanvas({
 
       // Basalt spires strictly anchored on the seafloor when near the seabed
       const nearSeafloor = Math.abs(displayY - floorY) < 190;
-      spires.visible = nearSeafloor;
-      if (nearSeafloor) {
+      spires.visible = nearSeafloor && !reefVisible;
+      if (spires.visible) {
         for (let i = 0; i < spireCount; i++) {
           const sp = spireOffsets[i];
           const spireHeight = 26 * sp.sy;
@@ -1631,7 +1665,7 @@ export function OceanWorldCanvas({
       }
 
       // Ambient pelagic fish school (swims dynamically in formation during FIFA intro!)
-      schoolMesh.visible = depth < 500;
+      schoolMesh.visible = depth < 500 && !reefVisible;
       if (schoolMesh.visible) {
         for (let i = 0; i < schoolCount; i++) {
           if (currentPhase === 'loading') {
@@ -1776,6 +1810,7 @@ export function OceanWorldCanvas({
       godRayMat.dispose();
       seabedGeo.dispose();
       seabedMat.dispose();
+      reef.dispose();
       spireGeo.dispose();
       spireMat.dispose();
       jellyGeo.dispose();

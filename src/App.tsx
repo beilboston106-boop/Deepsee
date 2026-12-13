@@ -19,7 +19,7 @@ import {
   WorldEngineHandle,
 } from './engine/OceanWorldCanvas';
 import { MARINE_SPECIES, MarineSpecies } from './world/species';
-import { formatEta, formatLatLon, OCEAN_LANDMARKS } from './world/earthOcean';
+import { CORAL_REEF_SITE, formatEta, formatLatLon, OCEAN_LANDMARKS } from './world/earthOcean';
 import {
   CameraMode,
   createInitialPlayerState,
@@ -58,10 +58,11 @@ export default function App() {
 
   // Default to Sailfish or Oceanic Free-Diver; user can pick any animal or Free-Diver from the start
   const [selectedSpecies, setSelectedSpecies] = useState<MarineSpecies>(MARINE_SPECIES[1]);
-  const [selectedOrigin, setSelectedOrigin] = useState(EXPLORE_ORIGINS[0]);
+  const [selectedOrigin, setSelectedOrigin] = useState<(typeof EXPLORE_ORIGINS)[number]>(CORAL_REEF_SITE);
+  const [diveOrigin, setDiveOrigin] = useState<(typeof EXPLORE_ORIGINS)[number]>(CORAL_REEF_SITE);
   const [phase, setPhase] = useState<GamePhase>(autostart ? 'playing' : 'title');
   const [pendingMode, setPendingMode] = useState<GameMode>('voyage');
-  const [cameraMode, setCameraMode] = useState<CameraMode>('third');
+  const [cameraMode, setCameraMode] = useState<CameraMode>('first');
   const [muted, setMuted] = useState(false);
   const [audioLevels, setAudioLevels] = useState<AudioLevels>({ music: 0.75, effects: 0.8 });
   const [mapOpen, setMapOpen] = useState(false);
@@ -78,9 +79,9 @@ export default function App() {
     () =>
       createInitialPlayerState(
         MARINE_SPECIES[1],
-        EXPLORE_ORIGINS[0].lat,
-        EXPLORE_ORIGINS[0].lon,
-        35,
+        CORAL_REEF_SITE.lat,
+        CORAL_REEF_SITE.lon,
+        CORAL_REEF_SITE.spawnDepthM,
         'voyage',
       ),
     [],
@@ -92,8 +93,8 @@ export default function App() {
     lat: initialSim.lat,
     lon: initialSim.lon,
     depthM: initialSim.depthM,
-    seafloorDepthM: EXPLORE_ORIGINS[0].seafloorDepthM,
-    oceanName: 'North Pacific Ocean',
+    seafloorDepthM: CORAL_REEF_SITE.seafloorDepthM,
+    oceanName: 'South Pacific Ocean',
     currentName: 'Calm Drift',
     zoneLabel: 'Sunlit Zone',
     temperatureC: 21.4,
@@ -111,7 +112,7 @@ export default function App() {
     waypointDistanceKm: null,
     waypointBearingDeg: null,
     hitLandWarning: false,
-    nearbyLandmark: EXPLORE_ORIGINS[0].name,
+    nearbyLandmark: CORAL_REEF_SITE.name,
     outcome: 'none',
     boostActive: false,
   });
@@ -168,8 +169,12 @@ export default function App() {
   const startGame = useCallback(
     (mode: GameMode, overrideSpecies?: MarineSpecies) => {
       const sp = overrideSpecies || selectedSpecies;
-      const depth = mode === 'escape' ? selectedOrigin.spawnDepthM : Math.min(45, Math.round(selectedOrigin.seafloorDepthM * 0.25));
-      engineRef.current?.resetRun(sp, selectedOrigin.lat, selectedOrigin.lon, depth, mode);
+      const origin = mode === 'escape' && selectedOrigin.id === CORAL_REEF_SITE.id ? EXPLORE_ORIGINS[0] : selectedOrigin;
+      const depth = mode === 'escape' || origin.id === CORAL_REEF_SITE.id
+        ? origin.spawnDepthM
+        : Math.min(45, Math.round(origin.seafloorDepthM * 0.25));
+      setDiveOrigin(origin);
+      engineRef.current?.resetRun(sp, origin.lat, origin.lon, depth, mode);
       setPendingMode(mode);
       setPhase('loading');
       setMapOpen(false);
@@ -356,7 +361,7 @@ export default function App() {
       <LoadingScreen
         open={phase === 'loading'}
         speciesName={selectedSpecies.name}
-        originName={selectedOrigin.name}
+        originName={diveOrigin.name}
         onComplete={handleLoadingComplete}
       />
 
