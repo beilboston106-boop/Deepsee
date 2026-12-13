@@ -1,3 +1,4 @@
+import { createInstancedFish, PELAGIC_FISH_MODEL } from './fishModels';
 import { useEffect, useRef } from 'react';
 import { createSunlitReef, reefBedHeight } from './sunlitReef';
 import * as THREE from 'three';
@@ -587,6 +588,7 @@ export function OceanWorldCanvas({
     if (schoolMesh.instanceColor) schoolMesh.instanceColor.needsUpdate = true;
     schoolMesh.frustumCulled = false;
     scene.add(schoolMesh);
+    const pelagicSchool = createInstancedFish(scene, schoolMesh, PELAGIC_FISH_MODEL, 0.058);
 
     // Abyssal Stalker Predators (composite body + dorsal fin + tail fin + pectoral fins + glowing eyes)
     const stalkerCount = 4;
@@ -1665,8 +1667,9 @@ export function OceanWorldCanvas({
       }
 
       // Ambient pelagic fish school (swims dynamically in formation during FIFA intro!)
-      schoolMesh.visible = depth < 500 && !reefVisible;
-      if (schoolMesh.visible) {
+      const schoolVisible = depth < 500 && !reefVisible;
+      pelagicSchool.update(schoolVisible, elapsed * 7.8);
+      if (schoolVisible) {
         for (let i = 0; i < schoolCount; i++) {
           if (currentPhase === 'loading') {
             const lane = (i % 8) - 3.5;
@@ -1821,6 +1824,8 @@ export function OceanWorldCanvas({
       pickupMat.dispose();
       updraftGeo.dispose();
       updraftMat.dispose();
+      pelagicSchool.dispose();
+      schoolMesh.dispose();
       schoolGeo.dispose();
       schoolMat.dispose();
       stalkerBodyGeo.dispose();

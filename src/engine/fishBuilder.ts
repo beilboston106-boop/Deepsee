@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createDetailedFish } from './fishModels';
 import { MarineSpecies } from '../world/species';
 import { createSpeciesSkinTexture, getSharedProceduralTextures } from './proceduralTextures';
 
@@ -13,6 +14,7 @@ export interface FishRig {
   lurePivot?: THREE.Group;
   lureLight?: THREE.PointLight;
   fpvLocalOffset: THREE.Vector3;
+  detailed?: ReturnType<typeof createDetailedFish>;
   dispose: () => void;
 }
 
@@ -80,7 +82,10 @@ function buildBodyGeometry(species: MarineSpecies): {
     if (species.id === 'oarfish') {
       r = Math.sin(Math.pow(t, 0.42) * Math.PI) * 0.145;
     } else if (species.id === 'sunfish') {
-      r = Math.sin(t * Math.PI) * 0.56;
+      r = Math.sin(t ** 0.67 * Math.PI * 0.91) * 0.50 * (0.94 + t * 0.20);
+    } else if (species.id === 'snailfish') {
+      const head = 0.40 * Math.sin(t ** 0.39 * Math.PI) * (1 - t * 0.67);
+      r = Math.max(0.025 + t * 0.012, head);
     } else if (species.id === 'anglerfish') {
       r = Math.sin(Math.pow(t, 0.55) * Math.PI) * 0.49 * (1.28 - t * 0.72);
     } else if (species.id === 'sperm_whale') {
@@ -123,7 +128,10 @@ function buildBodyGeometry(species: MarineSpecies): {
     geo.scale(1.68, 0.36, zScale);
   } else if (species.id === 'sunfish') {
     zScale = 0.72;
-    geo.scale(0.36, 1.48, zScale);
+    geo.scale(0.36, 1.35, zScale);
+  } else if (species.id === 'snailfish') {
+    zScale = 1.14;
+    geo.scale(0.86, 0.72, zScale);
   } else if (species.id === 'oarfish') {
     zScale = 2.35;
     geo.scale(0.42, 0.88, zScale);
@@ -337,14 +345,16 @@ export function buildProceduralFish(
       smoothMarineSkin ? 0.16 : 0.42,
     ),
     ...(smoothMarineSkin ? {} : { roughnessMap: textures.scaleRoughnessMap }),
-    roughness: isMammal
+    roughness: species.id === 'sunfish' ? 0.68 : isMammal
       ? 0.28
       : species.id === 'sailfish' || species.id === 'tuna'
         ? 0.34
         : 0.44,
     metalness: species.id === 'oarfish' || species.id === 'tuna' ? 0.36 : 0.04,
-    clearcoat: isMako ? 0.42 : 0.92,
-    clearcoatRoughness: isMammal ? 0.12 : 0.16,
+    clearcoat: species.id === 'sunfish' ? 0.26 : isMako ? 0.42 : 0.72,
+    clearcoatRoughness: isMammal ? 0.18 : 0.28,
+    sheen: species.id === 'snailfish' ? 0.42 : 0.12,
+    sheenColor: new THREE.Color(species.id === 'snailfish' ? '#ffaeb2' : '#a3bccf'),
     iridescence:
       species.id === 'sailfish' || species.id === 'oarfish' || species.id === 'tuna'
         ? 0.42
@@ -427,8 +437,8 @@ export function buildProceduralFish(
   bodyGroup.add(bodyMesh);
 
   // 2. Recessed Realistic Marine Eyes (low-profile dark cornea + iris flush on head contour)
-  const irisGeo = new THREE.SphereGeometry(isMako ? 0.024 : species.id === 'anglerfish' ? 0.044 : 0.036, 14, 14);
-  const pupilGeo = new THREE.SphereGeometry(isMako ? 0.017 : species.id === 'anglerfish' ? 0.026 : 0.022, 12, 12);
+  const irisGeo = new THREE.SphereGeometry(isMako ? 0.024 : species.id === 'anglerfish' ? 0.044 : species.id === 'snailfish' ? 0.027 : 0.036, 14, 14);
+  const pupilGeo = new THREE.SphereGeometry(isMako ? 0.017 : species.id === 'anglerfish' ? 0.026 : species.id === 'snailfish' ? 0.017 : 0.022, 12, 12);
   disposableGeos.push(irisGeo, pupilGeo);
 
   const eyeOffsetZ =
@@ -440,7 +450,7 @@ export function buildProceduralFish(
           ? -0.78
           : isMako
             ? -0.73
-            : -0.76;
+            : species.id === 'snailfish' ? -0.86 : -0.76;
   const eyeOffsetX =
     species.id === 'sunfish'
       ? 0.132
@@ -450,7 +460,7 @@ export function buildProceduralFish(
           ? 0.22
           : species.id === 'orca'
             ? 0.19
-            : isMako ? 0.143 : 0.138;
+            : isMako ? 0.143 : species.id === 'snailfish' ? 0.212 : 0.138;
   const eyeOffsetY = species.id === 'manta' ? 0.024 : isMako ? 0.015 : 0.055;
 
   for (const side of [-1, 1]) {
@@ -770,6 +780,18 @@ export function buildProceduralFish(
     tailGeo = new THREE.ConeGeometry(0.028, 1.45, 10);
     tailGeo.rotateX(Math.PI / 2);
     tailGeo.translate(0, 0, 0.68);
+  } else if (species.id === 'sunfish') {
+    // Truncated, rounded clavus at the rear of the flattened trunk.
+    tailGeo = createSculptedFin([
+      [-0.16, 0.34], [0.04, 0.32], [0.18, 0.22], [0.22, 0.03],
+      [0.17, -0.22], [0.03, -0.34], [-0.16, -0.34],
+    ], 0.095, 27);
+    tailGeo.rotateY(-Math.PI / 2);
+  } else if (species.id === 'snailfish') {
+    tailGeo = createSculptedFin([
+      [-0.12, 0.095], [0.10, 0.075], [0.24, 0.027], [0.27, -0.022], [0.13, -0.066], [-0.12, -0.079],
+    ], 0.016, 22);
+    tailGeo.rotateY(-Math.PI / 2);
   } else if (isMako) {
     tailGeo = createSculptedFin([
       [-0.07, 0.043], [0.12, 0.26], [0.29, 0.54], [0.46, 0.69],
@@ -810,6 +832,17 @@ export function buildProceduralFish(
           : -1.26;
   const fpvLocalOffset = new THREE.Vector3(0, 0.22, noseZ);
 
+  root.updateMatrixWorld(true);
+  const fallbackBox = new THREE.Box3().setFromObject(bodyGroup);
+  const modelCenter = fallbackBox.getCenter(new THREE.Vector3()).divideScalar(visualScale);
+  const modelDimensions = fallbackBox.getSize(new THREE.Vector3()).divideScalar(visualScale);
+  const detailed = createDetailedFish(species, modelDimensions, modelCenter, () => {
+    // Keep the active light while the higher-detail skin replaces the procedural silhouette.
+    if (lureLight) root.attach(lureLight);
+    bodyGroup.visible = false;
+  });
+  if (detailed) root.add(detailed.group);
+
   return {
     root,
     bodyGroup,
@@ -821,7 +854,9 @@ export function buildProceduralFish(
     lurePivot,
     lureLight,
     fpvLocalOffset,
+    detailed,
     dispose: () => {
+      detailed?.dispose();
       skinTex.dispose();
       disposableGeos.forEach((g) => g.dispose());
       disposableMats.forEach((m) => m.dispose());
@@ -840,6 +875,7 @@ export function animateFishRig(
   const freq = species.tailFrequencyBase * (0.65 + speedNorm * 1.15) * (isBoosting ? 1.35 : 1);
   const phase = elapsed * freq * Math.PI * 0.65;
   const amp = 0.24 + Math.min(0.32, speedNorm * 0.22);
+  rig.detailed?.update(elapsed, freq * (species.tailMotion === 'wing' ? 0.86 : 1), speedNorm);
 
   if (species.tailMotion === 'swim') {
     // Natural freestyle / breaststroke swimming cadence: alternating flutter kick & sweeping arm strokes

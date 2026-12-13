@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { MarineSpecies } from '../world/species';
 import { animateFishRig, buildProceduralFish, FishRig } from './fishBuilder';
@@ -31,16 +32,23 @@ export function SpeciesPreview({ species }: { species: MarineSpecies }) {
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
+    const room = new RoomEnvironment();
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const reflection = pmrem.fromScene(room, 0.06);
+    scene.environment = reflection.texture;
+    scene.environmentIntensity = 0.58;
+    room.dispose();
+    pmrem.dispose();
     const stage = new THREE.Group();
-    scene.add(stage, new THREE.HemisphereLight('#d8f5ff', '#193040', 2.05));
-    const key = new THREE.DirectionalLight('#fff3dc', 3.5);
+    scene.add(stage, new THREE.HemisphereLight('#d8f5ff', '#193040', 1.35));
+    const key = new THREE.DirectionalLight('#fff3dc', 2.85);
     key.position.set(3, 5, 2);
-    const rim = new THREE.DirectionalLight('#77c9e0', 2.8);
+    const rim = new THREE.DirectionalLight('#a1cddc', 1.65);
     rim.position.set(-3, 2, -4);
     scene.add(key, rim);
 
     const camera = new THREE.PerspectiveCamera(34, 1, 0.03, 70);
-    camera.position.set(5.3, 1.5, -2.8);
+    camera.position.set(4.35, 1.2, -2.28);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enablePan = false;
     controls.enableDamping = true;
@@ -108,6 +116,7 @@ export function SpeciesPreview({ species }: { species: MarineSpecies }) {
       renderer.setAnimationLoop(null);
       controls.dispose();
       rig?.dispose();
+      reflection.dispose();
       renderer.dispose();
       renderer.forceContextLoss();
       renderer.domElement.remove();

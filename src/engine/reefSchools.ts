@@ -1,13 +1,14 @@
 import * as THREE from 'three';
+import { createInstancedFish, REEF_FISH_MODELS } from './fishModels';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
-type FishFamily = 'tang' | 'butterfly' | 'anthias' | 'bannerfish';
+type FishFamily = 'tang' | 'butterfly' | 'clownfish' | 'lionfish';
 
 const FAMILIES = [
-  { type: 'tang', count: 36, length: 0.70, body: '#1d65d9', belly: '#8cd7e3', fin: '#edc036', speed: 1.10 },
-  { type: 'butterfly', count: 30, length: 0.52, body: '#edb325', belly: '#ffe392', fin: '#f2b00d', speed: 0.78 },
-  { type: 'anthias', count: 94, length: 0.32, body: '#f06f27', belly: '#fdbc73', fin: '#e56739', speed: 1.28 },
-  { type: 'bannerfish', count: 20, length: 0.64, body: '#eee6cf', belly: '#f6ead6', fin: '#f3c63f', speed: 0.84 },
+  { type: 'tang', count: 48, length: 0.53, body: '#1d65d9', belly: '#8cd7e3', fin: '#edc036', speed: 1.10 },
+  { type: 'butterfly', count: 35, length: 0.45, body: '#edb325', belly: '#ffe392', fin: '#f2b00d', speed: 0.78 },
+  { type: 'clownfish', count: 37, length: 0.32, body: '#f06f27', belly: '#fdbc73', fin: '#e56739', speed: 1.28 },
+  { type: 'lionfish', count: 10, length: 0.72, body: '#eee6cf', belly: '#f6ead6', fin: '#f3c63f', speed: 0.42 },
 ] as const;
 
 function addColor(geometry: THREE.BufferGeometry, tint: THREE.Color) {
@@ -43,16 +44,16 @@ function makeFish(family: typeof FAMILIES[number], detail: number) {
   const ink = new THREE.Color('#14232d');
   const color = new THREE.Color();
 
-  const bodyHeight = type === 'bannerfish' ? 0.255 : type === 'butterfly' ? 0.235 : type === 'tang' ? 0.187 : 0.117;
+  const bodyHeight = type === 'lionfish' ? 0.255 : type === 'butterfly' ? 0.235 : type === 'tang' ? 0.187 : 0.117;
   const profile = Array.from({ length: detail * 2 + 1 }, (_, i) => {
     const t = i / (detail * 2);
-    const shape = Math.sin(Math.PI * t ** (type === 'anthias' ? 0.68 : 0.63));
+    const shape = Math.sin(Math.PI * t ** (type === 'clownfish' ? 0.68 : 0.63));
     const peduncle = 0.025 * THREE.MathUtils.smoothstep(t, 0.77, 1);
     return new THREE.Vector2(Math.max(0.012, shape * bodyHeight + peduncle), 0.5 - t * 0.88);
   });
   const shell = new THREE.LatheGeometry(profile, detail + 2);
   shell.rotateX(-Math.PI / 2);
-  shell.scale(type === 'anthias' ? 0.61 : 0.45, 1, 1);
+  shell.scale(type === 'clownfish' ? 0.61 : 0.45, 1, 1);
   const shellPosition = shell.attributes.position;
   const pigments = new Float32Array(shellPosition.count * 3);
   for (let i = 0; i < shellPosition.count; i++) {
@@ -67,7 +68,7 @@ function makeFish(family: typeof FAMILIES[number], detail: number) {
       const eyeBar = 1 - THREE.MathUtils.smoothstep(Math.abs(contour - 0.135), 0.036, 0.063);
       const chevrons = Math.max(0, Math.sin(contour * 63 + Math.abs(x * 8))) ** 6;
       color.lerp(ink, Math.max(eyeBar * 0.92, chevrons * 0.64));
-    } else if (type === 'bannerfish') {
+    } else if (type === 'lionfish') {
       const stripe = t - y * (t < 0.45 ? 0.9 : -0.76);
       const bars = Math.min(Math.abs(stripe - 0.23), Math.abs(stripe - 0.6));
       color.lerp(ink, (1 - THREE.MathUtils.smoothstep(bars, 0.07, 0.13)) * 0.95);
@@ -85,19 +86,19 @@ function makeFish(family: typeof FAMILIES[number], detail: number) {
   const body = shell.toNonIndexed();
   shell.dispose();
 
-  const tailHeight = type === 'anthias' ? 0.155 : 0.17;
+  const tailHeight = type === 'clownfish' ? 0.155 : 0.17;
   const tail = fin([[0.34, 0.028], [0.55, tailHeight], [0.60, tailHeight * 0.89], [0.51, 0.018], [0.60, -tailHeight * 0.79], [0.56, -tailHeight * 0.87], [0.34, -0.028]], 0, finColor);
-  const dorsal = type === 'bannerfish'
+  const dorsal = type === 'lionfish'
     ? fin([[-0.27, 0.125], [-0.15, 0.31], [0.24, 0.59], [0.14, 0.36], [0.23, 0.19], [0.34, 0.06]], 0, new THREE.Color('#ece2c9'))
     : fin([[-0.22, bodyHeight * 0.64], [-0.16, bodyHeight * 1.18], [0.09, bodyHeight * 1.24], [0.3, bodyHeight * 0.78], [0.33, 0.024]], 0, type === 'tang' ? bodyColor : finColor);
   const anal = fin([[-0.09, -bodyHeight * 0.86], [0.02, -bodyHeight * 1.21], [0.20, -bodyHeight * 1.08], [0.32, -0.03]], 0, finColor);
   const left = fin([[-0.21, -0.01], [0.02, -bodyHeight * 0.81], [-0.02, -bodyHeight * 0.94], [-0.17, -0.046]], bodyHeight * 0.99, bodyColor);
   const right = fin([[-0.21, -0.01], [0.02, -bodyHeight * 0.81], [-0.02, -bodyHeight * 0.94], [-0.17, -0.046]], -bodyHeight * 0.99, bodyColor);
-  const eyeRadius = type === 'anthias' ? 0.019 : 0.024;
+  const eyeRadius = type === 'clownfish' ? 0.019 : 0.024;
   const eyes = [-1, 1].map((side) => {
     const sphere = new THREE.SphereGeometry(eyeRadius, 7, 5);
     sphere.scale(0.6, 1, 1);
-    const x = bodyHeight * (type === 'anthias' ? 0.33 : 0.29);
+    const x = bodyHeight * (type === 'clownfish' ? 0.33 : 0.29);
     sphere.translate(side * x, bodyHeight * 0.20, -0.367);
     const eye = addColor(sphere.toNonIndexed(), new THREE.Color('#0a1218'));
     sphere.dispose();
@@ -113,6 +114,7 @@ function makeFish(family: typeof FAMILIES[number], detail: number) {
 export function createReefSchools(reducedDetail: boolean) {
   const group = new THREE.Group();
   const time = { value: 0 };
+
   const material = new THREE.MeshPhysicalMaterial({
     vertexColors: true,
     roughness: 0.57,
@@ -143,12 +145,20 @@ export function createReefSchools(reducedDetail: boolean) {
       family,
       mesh,
       geometry,
-      clusters: Array.from({ length: family.type === 'anthias' ? 8 : 5 }, (_, i) => ({
-        x: (i % 2 === 0 ? -1 : 1) * (3.1 + ((i * 13 + index * 7) % 18)),
-        y: -6.9 - ((i * 11 + index * 3) % 7) * 0.78,
-        z: 1.6 - (i * 9.6 + index * 2.3),
-        orbit: 3.1 + (i % 3) * 1.7,
-      })),
+      detail: createInstancedFish(group, mesh, REEF_FISH_MODELS[family.type], family.type === 'lionfish' ? 0.038 : 0.075, !reducedDetail),
+      clusters: Array.from({ length: family.type === 'clownfish' ? 8 : family.type === 'lionfish' ? 10 : 6 }, (_, i) => (
+        i === 0 ? {
+          x: [-1.85, 2.2, -3.6, 4.4][index],
+          y: [-8.4, -7.6, -9.1, -8.9][index],
+          z: [-4.5, -5.3, -5.1, -6.1][index],
+          orbit: [1.55, 1.35, 0.62, 0.72][index],
+        } : {
+          x: (i % 2 === 0 ? -1 : 1) * (3.0 + ((i * 13 + index * 7) % 16)),
+          y: -6.8 - ((i * 11 + index * 3) % 7) * 0.64,
+          z: 1.1 - (i * 6.5 + index * 1.2),
+          orbit: family.type === 'clownfish' || family.type === 'lionfish' ? 0.92 + (i % 3) * 0.68 : 2.9 + (i % 3) * 1.35,
+        }
+      )),
       fish: Array.from({ length: count }, (_, i) => ({
         phase: i * 2.399963,
         offset: 0.3 + ((i * 19) % 43) * 0.072,
@@ -162,7 +172,8 @@ export function createReefSchools(reducedDetail: boolean) {
     group,
     update(elapsed: number) {
       time.value = elapsed;
-      schools.forEach(({ mesh, family, clusters, fish }, familyIndex) => {
+      schools.forEach(({ mesh, family, clusters, fish, detail }, familyIndex) => {
+        detail.update(true, elapsed * (4.6 + family.speed * 4.1));
         fish.forEach(({ phase, offset, scale }, i) => {
           const clusterIndex = i % clusters.length;
           const center = clusters[clusterIndex];
@@ -170,10 +181,11 @@ export function createReefSchools(reducedDetail: boolean) {
           const sway = Math.sin(elapsed * 0.63 + phase);
           const schoolX = Math.cos(angle) * center.orbit;
           const schoolZ = Math.sin(angle) * center.orbit;
+          const spacing = clusterIndex === 0 ? offset * 0.54 : offset;
           marker.position.set(
-            center.x + schoolX + Math.cos(phase + elapsed * 0.21) * offset,
+            center.x + schoolX + Math.cos(phase + elapsed * 0.21) * spacing,
             center.y + Math.sin(angle * 1.4 + phase * 0.08) * 0.76 + sway * 0.47,
-            center.z + schoolZ + Math.sin(phase + elapsed * 0.18) * offset * 1.32,
+            center.z + schoolZ + Math.sin(phase + elapsed * 0.18) * spacing * 1.32,
           );
           marker.rotation.set(sway * 0.12, Math.atan2(Math.sin(angle), -Math.cos(angle)) + sway * 0.17, sway * 0.16);
           marker.scale.setScalar(scale);
@@ -185,7 +197,8 @@ export function createReefSchools(reducedDetail: boolean) {
     },
     dispose() {
       material.dispose();
-      schools.forEach(({ geometry, mesh }) => {
+      schools.forEach(({ geometry, mesh, detail }) => {
+        detail.dispose();
         geometry.dispose();
         mesh.dispose();
       });
