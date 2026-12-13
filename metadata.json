@@ -1,0 +1,6 @@
+{
+  "name": "Abyssal Run",
+  "description": "3D deep-sea escape and global ocean voyage simulation where you swim as real marine species at their true biological speeds across Earth's oceans.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
