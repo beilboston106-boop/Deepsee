@@ -136,6 +136,22 @@ const LAND_POLYGONS: Array<{ name: string; ring: Array<[number, number]> }> = [
   },
 ];
 
+export const CORAL_REEF_SITE = {
+  id: 'great_barrier_reef',
+  name: 'Great Barrier Reef Shelf',
+  region: 'Coral Sea · Australia',
+  lat: -18.29,
+  lon: 147.70,
+  seafloorDepthM: 22,
+  spawnDepthM: 8,
+  isEscapeOrigin: false,
+  description: 'A shallow coral garden with a sandy channel leading out toward the shelf.',
+} satisfies OceanLandmark;
+
+export function isSunlitReefSite(lat: number, lon: number): boolean {
+  return Math.abs(lat - CORAL_REEF_SITE.lat) < 0.035 && Math.abs(lon - CORAL_REEF_SITE.lon) < 0.035;
+}
+
 export const OCEAN_LANDMARKS: OceanLandmark[] = [
   {
     id: 'challenger_deep',
@@ -192,17 +208,7 @@ export const OCEAN_LANDMARKS: OceanLandmark[] = [
     isEscapeOrigin: true,
     description: 'Tectonic trench south of Java bridging the Indian and Pacific basins.',
   },
-  {
-    id: 'great_barrier_reef',
-    name: 'Great Barrier Reef Shelf',
-    region: 'Coral Sea · Australia',
-    lat: -18.29,
-    lon: 147.70,
-    seafloorDepthM: 85,
-    spawnDepthM: 35,
-    isEscapeOrigin: false,
-    description: 'Sunlit turquoise coral shelf teeming with pelagic cruisers.',
-  },
+  CORAL_REEF_SITE,
   {
     id: 'tokyo_bay',
     name: 'Sagami Trough · Tokyo Approach',
@@ -442,6 +448,13 @@ export function getOceanInfo(lat: number, lon: number, currentDepthM = 0): Ocean
   // Shelf shallowing near major coastal landmarks / shallow seas
   if (lat > 58 && lat < 68 && nLon > -175 && nLon < -160) seafloorDepthM = 55; // Bering shelf
   if (lat > -24 && lat < -10 && nLon > 142 && nLon < 154) seafloorDepthM = 140; // Great Barrier Reef / Coral shelf
+
+  const reefDistance = Math.hypot(lat - CORAL_REEF_SITE.lat, nLon - CORAL_REEF_SITE.lon);
+  if (reefDistance < 0.05) {
+    const transition = Math.max(0, (reefDistance - 0.028) / 0.022);
+    const blend = transition * transition * (3 - 2 * transition);
+    seafloorDepthM = Math.round(CORAL_REEF_SITE.seafloorDepthM + (seafloorDepthM - CORAL_REEF_SITE.seafloorDepthM) * blend);
+  }
 
   // Real trench signatures
   const trenchInfluence = (tLat: number, tLon: number, maxD: number, radiusKm: number) => {

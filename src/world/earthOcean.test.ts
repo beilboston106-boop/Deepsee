@@ -121,3 +121,14 @@ test('exploration mode supports abyssal diving without crush failure and swimmer
   assert.equal(sim.outcome, 'none');
   assert.equal(sim.pressureIntegrity, 100);
 });
+
+test('direct ascent overrides reverse thrust and still permits a downward dive', () => {
+  const sim = createInitialPlayerState(SPECIES_BY_ID.sailfish, -18.29, 147.7, 12, 'wildlife');
+  const input = { forward: -1, strafe: 0, ascend: 1, boost: false, yawDelta: 0, pitchDelta: 0 };
+  for (let i = 0; i < 30; i++) stepPlayerSimulation(sim, input, 1 / 60);
+  const raised = sim.depthM;
+  assert.ok(raised < 11, `ascent should lower meters below surface, got ${raised}`);
+  for (let i = 0; i < 60; i++) stepPlayerSimulation(sim, { ...input, forward: 0, ascend: -1 }, 1 / 60);
+  assert.ok(sim.depthM > raised + 2);
+  assert.equal(sim.outcome, 'none');
+});

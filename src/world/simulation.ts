@@ -1,18 +1,24 @@
 import { kmhToMps, MarineSpecies } from './species';
 import { getOceanInfo, haversineDistanceKm, initialBearingDeg, stepLatLon } from './earthOcean';
 
-export type GameMode = 'escape' | 'voyage';
+export type GameMode = 'escape' | 'voyage' | 'wildlife';
 export type GamePhase = 'title' | 'loading' | 'playing' | 'paused' | 'gameover';
 export type CameraMode = 'third' | 'first';
 
 export interface SimInput {
   forward: number; // -1..1
   strafe: number;  // -1..1
-  ascend: number;  // -1..1 (Space up, C/Ctrl down)
+  ascend: number;  // -1..1 (positive rises)
   boost: boolean;
   yawDelta: number;
   pitchDelta: number;
   swimStrokeBoost?: number; // 0..1 rhythmic paddle / VR stroke surge
+}
+
+interface LocalDisplacement {
+  x: number;
+  y: number;
+  z: number;
 }
 
 export interface PlayerSimState {
@@ -65,7 +71,7 @@ export function createInitialPlayerState(
     stamina: 100,
     pressureIntegrity: 100,
     boostActive: false,
-    hasBreached: mode === 'voyage' || spawnDepthM <= 2,
+    hasBreached: mode !== 'escape' || spawnDepthM <= 2,
     elapsedRunSec: 0,
     distanceSwumKm: 0,
     maxDepthEscapedM: spawnDepthM,
@@ -90,6 +96,7 @@ export function stepPlayerSimulation(
   input: SimInput,
   rawDt: number,
   updraftBoost = 0,
+  resolveMovement?: (x: number, y: number, z: number, floorDepth: number) => LocalDisplacement,
 ): {
   localDeltaX: number;
   localDeltaY: number;
@@ -125,7 +132,7 @@ export function stepPlayerSimulation(
   const wantsBoost = input.boost && state.stamina > 2 && (Math.abs(input.forward) > 0.05 || Math.abs(input.ascend) > 0.05 || strokeSurge > 0.1);
   state.boostActive = wantsBoost || strokeSurge > 0.35;
   if (wantsBoost) {
-    state.stamina = Math.max(15, state.stamina - sp.staminaDrainPerSec * 0.55 * dt);
+    state.stamina = Math.max(0, state.stamina - sp.staminaDrainPerSec * 0.55 * dt);
   } else {
     state.stamina = Math.min(100, state.stamina + 14.0 * dt);
   }
@@ -136,10 +143,10 @@ export function stepPlayerSimulation(
     targetSpeed = Math.max(cruiseMps * 0.9, burstMps * (0.65 + strokeSurge * 0.35));
   } else if (input.forward > 0.01) {
     targetSpeed = wantsBoost ? burstMps : cruiseMps * input.forward;
-  } else if (input.forward < -0.01) {
-    targetSpeed = cruiseMps * 0.35 * input.forward;
   } else if (Math.abs(input.ascend) > 0.05) {
     targetSpeed = wantsBoost ? burstMps * 0.78 : cruiseMps * 0.82;
+  } else if (input.forward < -0.01) {
+    targetSpeed = cruiseMps * 0.35 * input.forward;
   } else {
     // Serene forward idle glide
     targetSpeed = cruiseMps * 0.18;
@@ -160,7 +167,13 @@ export function stepPlayerSimulation(
   const velEastMps = Math.sin(state.headingRad) * horizSpeed + ocean.currentEastMps * 0.35;
 
   // Vertical speed (positive y = ascending toward surface)
-  const climbComponent = state.speedMps * sinPitch + updraftBoost;
+  const swimClimb = state.speedMps * sinPitch;
+  const verticalAuthority = (wantsBoost ? burstMps : cruiseMps) * 0.68 * input.ascend;
+  const climbComponent = (
+    input.ascend > 0.05 ? Math.max(swimClimb, verticalAuthority)
+      : input.ascend < -0.05 ? Math.min(swimClimb, verticalAuthority)
+      : swimClimb
+  ) + updraftBoost;
   state.verticalVelMps += (climbComponent - state.verticalVelMps) * (1 - Math.exp(-8 * dt));
 
   // Surface breaching physics: if above water (depthM < 0), gravity pulls back into sea!
@@ -171,11 +184,43 @@ export function stepPlayerSimulation(
   }
   // Clamp against local seafloor
   const maxFloor = Math.max(25, ocean.seafloorDepthM);
-  if (nextDepth > maxFloor) {
+  if (!resolveMovement && nextDepth > maxFloor) {
     nextDepth = maxFloor;
     if (state.verticalVelMps < 0) state.verticalVelMps = 0;
   }
-  state.depthM = nextDepth;
+
+  const visualScale = state.timeScale > 1 ? 1 + Math.log10(state.timeScale) * 1.4 : 1;
+  const geoScale = state.timeScale / visualScale;
+  const project = (x: number, z: number) => stepLatLon(state.lat, state.lon, -z * geoScale, x * geoScale, 1);
+  let x = velEastMps * dt * visualScale;
+  let y = state.depthM - nextDepth;
+  let z = -velNorthMps * dt * visualScale;
+  let geoStep = project(x, z);
+  let hitLand = geoStep.hitLand;
+  if (hitLand) {
+    if (geoStep.lon === state.lon) x = 0;
+    if (geoStep.lat === state.lat) z = 0;
+  }
+  if (resolveMovement) {
+    const resolved = resolveMovement(x, y, z, maxFloor);
+    const distanceSq = x * x + z * z;
+    if (distanceSq > 1e-6) {
+      const carried = Math.max(0, Math.min(1, (resolved.x * x + resolved.z * z) / distanceSq));
+      if (carried < 1) state.speedMps *= 0.35 + 0.65 * carried;
+    }
+    if (y !== 0 && (y - resolved.y) * Math.sign(y) > 1e-4) {
+      const carried = resolved.y / y;
+      state.verticalVelMps = carried > 0 ? state.verticalVelMps * carried : 0;
+    }
+    ({ x, y, z } = resolved);
+    geoStep = project(x, z);
+    hitLand ||= geoStep.hitLand;
+    if (geoStep.hitLand) {
+      if (geoStep.lon === state.lon) x = 0;
+      if (geoStep.lat === state.lat) z = 0;
+    }
+  }
+  state.depthM -= y;
 
   let justBreached = false;
   if (!state.hasBreached && state.depthM <= 0.25) {
@@ -191,24 +236,22 @@ export function stepPlayerSimulation(
   const justCrushed = false;
 
   // Advance real-world Earth coordinates at true biological speed * timeScale
-  const geoStep = stepLatLon(state.lat, state.lon, velNorthMps * state.timeScale, velEastMps * state.timeScale, dt);
   const stepDistKm = haversineDistanceKm(state.lat, state.lon, geoStep.lat, geoStep.lon);
   state.lat = geoStep.lat;
   state.lon = geoStep.lon;
-  state.hitLandWarning = geoStep.hitLand;
+  state.hitLandWarning = hitLand;
   state.distanceSwumKm += stepDistKm;
 
-  const currentKmh = Math.hypot(velNorthMps, velEastMps, state.verticalVelMps) * 3.6;
+  const currentKmh = dt > 0 ? Math.hypot(x / (dt * visualScale), z / (dt * visualScale), state.verticalVelMps) * 3.6 : 0;
   if (currentKmh > state.topSpeedKmh) {
     state.topSpeedKmh = currentKmh;
   }
 
   // Local 3D world displacement (where +Z is South, -Z is North, +X is East, +Y is Up)
-  const visualScale = state.timeScale > 1 ? 1 + Math.log10(state.timeScale) * 1.4 : 1;
   return {
-    localDeltaX: velEastMps * dt * visualScale,
-    localDeltaY: state.verticalVelMps * dt,
-    localDeltaZ: -velNorthMps * dt * visualScale,
+    localDeltaX: x,
+    localDeltaY: y,
+    localDeltaZ: z,
     justBreached,
     justCrushed,
   };
