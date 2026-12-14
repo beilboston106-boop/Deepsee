@@ -1,4 +1,4 @@
-import { readGamepadSwim, readXrSwim, standardGamepad } from './controllerInput';
+import { readGamepadSwim, readKeyboardSwim, readXrSwim, standardGamepad } from './controllerInput';
 import { createWildlife } from './oceanWildlife';
 import type { WildlifeStatus } from '../world/wildlife';
 import { createInstancedFish, PELAGIC_FISH_MODEL } from './fishModels';
@@ -36,6 +36,7 @@ import {
 } from './oceanShaders';
 import { getSharedProceduralTextures } from './proceduralTextures';
 import { OceanAudioEngine } from './oceanAudio';
+import { contactSeafloor, SwimCollision, SwimObstacles } from '../world/swimCollision';
 
 export interface HudTelemetry {
   speciesId: string;
@@ -407,17 +408,20 @@ export function OceanWorldCanvas({
     }
     scene.add(godRayGroup);
 
-    // Seabed Terrain Plane (follows player XZ, stays at -seafloorDepthM)
+    const seabedRelief = (x: number, z: number) => {
+      const shelf = 4.5 * Math.sin(x * 0.046 + Math.sin(z * 0.029)) * Math.cos(z * 0.037);
+      const sand = 1.32 * Math.sin(x * 0.15 + z * 0.09 + Math.cos(z * 0.1))
+        + 0.35 * Math.cos(z * 0.24 - x * 0.18);
+      return shelf + sand;
+    };
+    // Seabed relief uses the same height function for rendering and contacts.
     const seabedGeo = new THREE.PlaneGeometry(520, 520, 86, 86);
     seabedGeo.rotateX(-Math.PI / 2);
     const posAttr = seabedGeo.attributes.position;
     for (let i = 0; i < posAttr.count; i++) {
       const x = posAttr.getX(i);
       const z = posAttr.getZ(i);
-      const broadShelf = 4.5 * Math.sin(x * 0.046 + Math.sin(z * 0.029)) * Math.cos(z * 0.037);
-      const sandWaves = 1.32 * Math.sin(x * 0.15 + z * 0.09 + Math.cos(z * 0.1))
-        + 0.35 * Math.cos(z * 0.24 - x * 0.18);
-      posAttr.setY(i, broadShelf + sandWaves);
+      posAttr.setY(i, seabedRelief(x, z));
     }
     seabedGeo.computeVertexNormals();
     seabedGeo.computeTangents();
@@ -528,6 +532,37 @@ export function OceanWorldCanvas({
     if (canyonMesh.instanceColor) canyonMesh.instanceColor.needsUpdate = true;
     canyonMesh.frustumCulled = false;
     scene.add(canyonMesh);
+
+    const basaltObstacles = new SwimObstacles();
+    const canyonObstacles = new SwimObstacles();
+    let basaltFloorY = 0;
+    const placeRock = (mesh: THREE.InstancedMesh, field: SwimObstacles, index: number,
+      x: number, y: number, z: number, sx: number, sy: number, yaw: number, tilt = 0) => {
+      const center = new THREE.Vector3(x, y, z);
+      const rotation = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, tilt));
+      mesh.setMatrixAt(index, _mat4.compose(center, rotation, _vec3A.set(sx, sy, sx)));
+      // Overlapping sections approximate the taper of the sculpted columns.
+      for (const [height, width, halfHeight] of [[-9, 5.45, 4.7], [-2, 4.05, 5.6], [6, 2.65, 5.3], [10.8, 1.45, 2.2]]) {
+        const section = new THREE.Vector3(0, height * sy, 0).applyQuaternion(rotation).add(center);
+        field.add(section, new THREE.Vector3(width * sx, halfHeight * sy, width * sx), rotation);
+      }
+    };
+    const resetRockField = (lat: number, lon: number, depth: number) => {
+      basaltFloorY = -Math.max(25, getOceanInfo(lat, lon, depth).seafloorDepthM);
+      basaltObstacles.clear();
+      canyonObstacles.clear();
+      spireOffsets.forEach((sp, i) => {
+        placeRock(spires, basaltObstacles, i, sp.x, basaltFloorY + seabedRelief(sp.x, sp.z) + 26 * sp.sy * 0.42,
+          sp.z, sp.sx, sp.sy, sp.rotY);
+      });
+      const canyonY = -Math.max(420, depth);
+      canyonOffsets.forEach((cw, i) => {
+        placeRock(canyonMesh, canyonObstacles, i, cw.side * (36 + (i % 3) * 10), canyonY + cw.yBand,
+          cw.zOff, cw.sx, cw.sy, cw.rotY, cw.side * -0.08);
+      });
+      spires.instanceMatrix.needsUpdate = true;
+      canyonMesh.instanceMatrix.needsUpdate = true;
+    };
 
     // Translucent Bioluminescent Comb-Jelly / Oxygen Clusters
     const pickupCount = 18;
@@ -743,6 +778,22 @@ export function OceanWorldCanvas({
 
     // Local 3D world position (y = -sim.depthM)
     const playerWorldPos = new THREE.Vector3(0, -sim.depthM, 0);
+    resetRockField(sim.lat, sim.lon, sim.depthM);
+    const desiredDelta = new THREE.Vector3();
+    const resolvedDelta = new THREE.Vector3();
+    const bodyAxis = new THREE.Vector3();
+    let useReefCollisions = false;
+    let collisionFloorY = 0;
+    const openBedY = (x: number, z: number) => collisionFloorY + seabedRelief(x - seabedMesh.position.x, z - seabedMesh.position.z);
+    const swimCollision = new SwimCollision((point, radius, correction) => {
+      contactSeafloor(useReefCollisions ? reefBedHeight : openBedY, point, radius, correction);
+      if (useReefCollisions) {
+        reef.obstacles.contact(point, radius, correction);
+      } else {
+        if (Math.abs(collisionFloorY - basaltFloorY) < 12) basaltObstacles.contact(point, radius, correction);
+        if (point.y < -200) canyonObstacles.contact(point, radius, correction);
+      }
+    });
     const wildlife = createWildlife(scene, maxAniso, (message) => callbacksRef.current.onWildlifeEvent(message));
     wildlife.reset(sim, playerWorldPos);
     let touchVertical = 0;
@@ -880,6 +931,7 @@ export function OceanWorldCanvas({
         };
         lampOverride = undefined;
         playerWorldPos.set(0, -depthM, 0);
+        resetRockField(lat, lon, depthM);
         wildlife.reset(sim, playerWorldPos);
         // Reset pickups and updrafts around new depth
         for (let i = 0; i < pickupCount; i++) {
@@ -927,6 +979,7 @@ export function OceanWorldCanvas({
         sim.hasBreached = true;
         sim.outcome = 'none';
         playerWorldPos.set(0, -depthM, 0);
+        resetRockField(lat, lon, depthM);
         wildlife.reset(sim, playerWorldPos);
         callbacksRef.current.onTelemetry(buildTelemetrySnapshot());
       },
@@ -1187,12 +1240,11 @@ export function OceanWorldCanvas({
         // The movement model uses the same axes for keyboard, a standard pad, and WebXR.
         const blocked = controlsBlockedRef.current;
         if (blocked) clearInputs();
-        const keyboard = (positive: string[], negative: string[]) =>
-          Number(positive.some((key) => keys.has(key))) - Number(negative.some((key) => keys.has(key)));
-        let forward = keyboard(['KeyW', 'ArrowUp'], ['KeyS', 'ArrowDown']);
-        let strafe = keyboard(['KeyD', 'ArrowRight'], ['KeyA', 'ArrowLeft']);
-        let ascend = keyboard(['Space', 'PageUp'], ['KeyC', 'ControlLeft', 'KeyQ', 'PageDown']) + touchVertical;
-        let boost = keys.has('ShiftLeft') || keys.has('ShiftRight');
+        const keyboard = readKeyboardSwim(keys);
+        let forward = keyboard.forward;
+        let strafe = keyboard.turn;
+        let ascend = keyboard.ascend + touchVertical;
+        let boost = keyboard.burst;
         let yawDelta = yawDeltaQueue;
         let pitchDelta = pitchDeltaQueue;
         yawDeltaQueue = 0;
@@ -1257,25 +1309,29 @@ export function OceanWorldCanvas({
           }
         }
 
+        useReefCollisions = reefVisible;
+        seabedMesh.position.x = Math.round(playerWorldPos.x / 260) * 260;
+        seabedMesh.position.z = Math.round(playerWorldPos.z / 260) * 260;
         const stepOut = stepPlayerSimulation(
           sim,
           { forward, strafe, ascend, boost, yawDelta, pitchDelta, swimStrokeBoost: swimStrokeImpulse },
           dt,
           updraftLift,
+          (x, y, z, floorDepth) => {
+            collisionFloorY = -floorDepth;
+            const scale = fishRig.root.scale.x;
+            const radius = scale * (sim.species.id === 'diver' ? 0.29 : 0.48);
+            const halfBody = Math.max(radius, -fishRig.fpvLocalOffset.z * scale - radius);
+            bodyAxis.set(0, 0, -halfBody).applyEuler(_eulerA.set(sim.pitchRad, -sim.headingRad, sim.rollRad, 'YXZ'));
+            return swimCollision.move(playerWorldPos, desiredDelta.set(x, y, z), radius, resolvedDelta, bodyAxis);
+          },
         );
 
         playerWorldPos.x += stepOut.localDeltaX;
         playerWorldPos.z += stepOut.localDeltaZ;
-        if (reefVisible) {
-          const bottomDepth = -reefBedHeight(playerWorldPos.x, playerWorldPos.z) - 0.8;
-          if (sim.depthM > bottomDepth) {
-            sim.depthM = bottomDepth;
-            sim.verticalVelMps = Math.max(0, sim.verticalVelMps);
-          }
-        }
         playerWorldPos.y = -sim.depthM;
         const habitatBottom = reefVisible ? reefBedHeight(playerWorldPos.x, playerWorldPos.z)
-          : -getOceanInfo(sim.lat, sim.lon, sim.depthM).seafloorDepthM;
+          : openBedY(playerWorldPos.x, playerWorldPos.z);
         if (!blocked) wildlife.update(sim, playerWorldPos, dt, habitatBottom);
 
         if (stepOut.justBreached) {
@@ -1357,6 +1413,7 @@ export function OceanWorldCanvas({
           if (cameraModeRef.current === 'third') {
             _vec3A.set(0, 1.1, 4.2).applyQuaternion(fishRig.root.quaternion);
             playerCamRig.position.add(_vec3A);
+            swimCollision.clipCamera(playerWorldPos, playerCamRig.position);
           }
           _eulerA.set(0, -sim.headingRad, 0, 'YXZ');
           playerCamRig.quaternion.setFromEuler(_eulerA);
@@ -1411,6 +1468,7 @@ export function OceanWorldCanvas({
             } else {
               camera.position.copy(camPos);
             }
+            swimCollision.clipCamera(playerWorldPos, camera.position);
             camera.lookAt(camLook);
 
             const targetFov = sim.boostActive ? 68 : 60 + Math.min(5, sim.speedMps * 0.18);
@@ -1505,11 +1563,11 @@ export function OceanWorldCanvas({
       godRayGroup.visible = waterDepth < 145;
 
       const info = getOceanInfo(sim.lat, sim.lon, sim.depthM);
-      const floorY = showcaseMode ? -41 : -Math.max(24, info.seafloorDepthM);
+      const floorY = showcaseMode ? -41 : collisionFloorY;
       if (vignettePass) vignettePass.enabled = !reefVisible;
       reef.update(elapsed, reefVisible);
       seabedMesh.visible = !reefVisible;
-      seabedMesh.position.set(activeFocusX, floorY, activeFocusZ);
+      seabedMesh.position.y = floorY;
       if (seabedMat.userData.shader) {
         seabedMat.userData.shader.uniforms.uTime.value = elapsed;
         seabedMat.userData.shader.uniforms.uCausticStrength.value = showcaseMode
@@ -1550,44 +1608,9 @@ export function OceanWorldCanvas({
       jellyMesh.instanceMatrix.needsUpdate = true;
       tentacleMesh.instanceMatrix.needsUpdate = true;
 
-      // Basalt spires strictly anchored on the seafloor when near the seabed
-      const nearSeafloor = Math.abs(displayY - floorY) < 190;
-      spires.visible = nearSeafloor && !reefVisible;
-      if (spires.visible) {
-        for (let i = 0; i < spireCount; i++) {
-          const sp = spireOffsets[i];
-          const spireHeight = 26 * sp.sy;
-          const worldY = floorY + spireHeight * 0.42;
-          _vec3A.set(activeFocusX + sp.x, worldY, activeFocusZ + sp.z);
-          _eulerA.set(0, sp.rotY, 0);
-          _quatA.setFromEuler(_eulerA);
-          _vec3B.set(sp.sx, sp.sy, sp.sx);
-          _mat4.compose(_vec3A, _quatA, _vec3B);
-          spires.setMatrixAt(i, _mat4);
-        }
-        spires.instanceMatrix.needsUpdate = true;
-      }
-
-      // Flanking abyssal trench canyon walls during deep escapes
-      canyonMesh.visible = !showcaseMode && depth > 220;
-      if (canyonMesh.visible) {
-        const bandStep = 64;
-        const baseBandY = Math.round(displayY / bandStep) * bandStep;
-        for (let i = 0; i < canyonCount; i++) {
-          const cw = canyonOffsets[i];
-          _vec3A.set(
-            activeFocusX + cw.side * (36 + (i % 3) * 10),
-            baseBandY + cw.yBand,
-            activeFocusZ + cw.zOff,
-          );
-          _eulerA.set(0, cw.rotY, cw.side * -0.08);
-          _quatA.setFromEuler(_eulerA);
-          _vec3B.set(cw.sx, cw.sy, cw.sx);
-          _mat4.compose(_vec3A, _quatA, _vec3B);
-          canyonMesh.setMatrixAt(i, _mat4);
-        }
-        canyonMesh.instanceMatrix.needsUpdate = true;
-      }
+      spires.visible = !showcaseMode && !reefVisible && Math.abs(displayY - basaltFloorY) < 190
+        && Math.abs(floorY - basaltFloorY) < 12;
+      canyonMesh.visible = !showcaseMode && !reefVisible && depth > 200;
 
       // Ambient pelagic fish school (swims dynamically in formation during FIFA intro!)
       const schoolVisible = depth < 500 && !reefVisible;

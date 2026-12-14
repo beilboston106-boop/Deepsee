@@ -1,5 +1,36 @@
 import { OceanScore } from './oceanScore';
 
+function makeMusicReverb(ctx: AudioContext) {
+  const sampleRate = ctx.sampleRate;
+  const impulse = ctx.createBuffer(2, Math.round(sampleRate * 4.4), sampleRate);
+  const lowMix = 1 - Math.exp(-2 * Math.PI * 1750 / sampleRate);
+  const darkMix = 1 - Math.exp(-2 * Math.PI * 480 / sampleRate);
+  for (let channel = 0; channel < 2; channel++) {
+    const samples = impulse.getChannelData(channel);
+    let seed = 842631 + channel * 200131;
+    let low = 0;
+    let dark = 0;
+    const preDelay = Math.round((0.049 + channel * 0.012) * sampleRate);
+    for (let i = preDelay; i < samples.length; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const noise = seed / 2147483648 - 1;
+      low += (noise - low) * lowMix;
+      dark += (low - dark) * darkMix;
+      const t = (i - preDelay) / sampleRate;
+      const fade = Math.min(1, t * 23) * Math.min(1, (samples.length - i) / (sampleRate * 0.2));
+      samples[i] = fade * ((low - dark) * 0.45 * Math.exp(-2.9 * t) + dark * 0.35 * Math.exp(-1.66 * t));
+    }
+    [0.022, 0.034, 0.053, 0.086].forEach((time, i) => {
+      const offset = Math.round((time + channel * (0.006 + i * 0.002)) * sampleRate);
+      const width = Math.round(sampleRate * 0.0023);
+      for (let j = 0; j < width; j++) {
+        samples[offset + j] += Math.sin(Math.PI * j / width) * Math.sin(j * 0.28) * 0.24 / (1 + i * 0.4);
+      }
+    });
+  }
+  return impulse;
+}
+
 export class OceanAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -51,7 +82,13 @@ export class OceanAudioEngine {
 
       const master = ctx.createGain();
       master.gain.value = this.muted ? 0 : 0.9;
-      master.connect(ctx.destination);
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -13;
+      limiter.knee.value = 14;
+      limiter.ratio.value = 4;
+      limiter.attack.value = 0.008;
+      limiter.release.value = 0.3;
+      master.connect(limiter).connect(ctx.destination);
       this.masterGain = master;
 
       const effects = ctx.createGain();
@@ -63,23 +100,14 @@ export class OceanAudioEngine {
       music.connect(master);
       this.musicBus = music;
 
-      // Spatial Cathedral Echo Network (warm underwater reverberation)
-      const echoDelay = ctx.createDelay(1.5);
-      echoDelay.delayTime.value = 0.42;
-      const echoFeedback = ctx.createGain();
-      echoFeedback.gain.value = 0.46;
-      const echoFilter = ctx.createBiquadFilter();
-      echoFilter.type = 'lowpass';
-      echoFilter.frequency.value = 1150;
-
+      const reverb = ctx.createConvolver();
+      reverb.buffer = makeMusicReverb(ctx);
+      const reverbFilter = ctx.createBiquadFilter();
+      reverbFilter.type = 'highpass';
+      reverbFilter.frequency.value = 125;
       const wetBus = ctx.createGain();
-      wetBus.gain.value = 0.26;
-      echoDelay.connect(echoFilter);
-      echoFilter.connect(echoFeedback);
-      echoFeedback.connect(echoDelay);
-      echoFilter.connect(wetBus);
-      wetBus.connect(master);
-      music.connect(echoDelay);
+      wetBus.gain.value = 0.30;
+      music.connect(reverbFilter).connect(reverb).connect(wetBus).connect(master);
 
       // 1. Continuous Filtered Ocean Current Bed
       const bufferSize = ctx.sampleRate * 2;

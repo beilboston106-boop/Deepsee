@@ -1,10 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readGamepadSwim, readXrSwim } from './controllerInput';
+import { readGamepadSwim, readKeyboardSwim, readXrSwim } from './controllerInput';
 
 function buttons(...down: number[]) {
   return Array.from({ length: 17 }, (_, i) => ({ pressed: down.includes(i), value: down.includes(i) ? 1 : 0 }));
 }
+
+test('W/S and the arrows control depth independently of forward swimming', () => {
+  for (const [key, direction] of [['KeyW', 1], ['ArrowUp', 1], ['KeyS', -1], ['ArrowDown', -1]] as const) {
+    const input = readKeyboardSwim(new Set([key]));
+    assert.equal(input.ascend, direction, key);
+    assert.equal(input.forward, 0, key);
+  }
+  const input = readKeyboardSwim(new Set(['KeyZ', 'KeyD', 'ShiftRight', 'KeyW', 'ArrowDown']));
+  assert.deepEqual(input, { forward: 1, turn: 1, ascend: 0, burst: true });
+});
 
 test('standard controls separate forward swim, camera, and vertical direction', () => {
   const rise = readGamepadSwim({ axes: [0.10, -0.90, 0.60, 0.12], buttons: buttons(5, 7) });

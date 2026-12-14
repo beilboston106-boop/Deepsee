@@ -5,6 +5,7 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { createReefSchools } from './reefSchools';
 import type { SharedProceduralTextures } from './proceduralTextures';
 import { CORAL_REEF_SITE } from '../world/earthOcean';
+import { SwimObstacles } from '../world/swimCollision';
 
 export function reefBedHeight(x: number, z: number): number {
   const channel = Math.sin(z * 0.035) * 5.4 + Math.sin(z * 0.012) * 5;
@@ -223,6 +224,7 @@ export function createSunlitReef(textures: SharedProceduralTextures, reducedDeta
   const scanTextures = new Set<THREE.Texture>();
   let disposed = false;
   const patches: THREE.InstancedMesh[] = [];
+  const obstacles = new SwimObstacles();
   const causticTime = { value: 0 };
   const coverTexture = { value: textures.seabedAlbedoMap };
   const coverAmount = { value: 0 };
@@ -274,12 +276,14 @@ export function createSunlitReef(textures: SharedProceduralTextures, reducedDeta
       const rotation = new THREE.Quaternion().setFromEuler(new THREE.Euler(
         (random() - 0.5) * 0.46, random() * Math.PI * 2, (random() - 0.5) * 0.52,
       ));
-      placements.push({
+      const rock = {
         position: new THREE.Vector3(x, y, z),
         scale: new THREE.Vector3(radius, height, radius * (0.68 + random() * 0.64)),
         rotation,
         tint: new THREE.Color(rockColors[i % rockColors.length]),
-      });
+      };
+      placements.push(rock);
+      if (radius > 0.45) obstacles.add(rock.position, rock.scale.clone().multiplyScalar(0.94), rotation);
       if (radius > 0.9) colonySites.push({ x, y: y + height * 0.76, z, radius });
     }
     const rocks = scatter(geometry, rockMaterial, placements);
@@ -308,12 +312,15 @@ export function createSunlitReef(textures: SharedProceduralTextures, reducedDeta
       const x = site.x + Math.cos(angle) * site.radius * 0.36;
       const z = site.z + Math.sin(angle) * site.radius * 0.36;
       const size = 0.65 + random() * 0.86;
-      placements.push({
+      const coral = {
         position: new THREE.Vector3(x, site.y - 0.23, z),
         scale: new THREE.Vector3(size, size * (0.68 + random() * 0.34), size),
         rotation: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), angle),
         tint: new THREE.Color().setScalar(0.88 + random() * 0.12),
-      });
+      };
+      placements.push(coral);
+      const core = new THREE.Vector3(0, 0.41, 0).multiply(coral.scale).add(coral.position);
+      obstacles.add(core, new THREE.Vector3(0.28, 0.41, 0.28).multiply(coral.scale), coral.rotation);
     }
     const coral = scatter(coralGeometry, coralMaterial, placements);
     patches.push(coral);
@@ -390,14 +397,20 @@ export function createSunlitReef(textures: SharedProceduralTextures, reducedDeta
         const z = site.z + Math.sin(angle) * offset;
         const y = Math.max(reefBedHeight(x, z), site.y - offset * 0.24);
         const scale = THREE.MathUtils.lerp(scan.scale[0], scan.scale[1], rng()) * (0.92 + site.radius * 0.11);
-        placements.push({
+        const colony = {
           position: new THREE.Vector3(x, y - scale * 0.16, z),
           scale: new THREE.Vector3(scale, scale * (0.86 + rng() * 0.35), scale),
           rotation: new THREE.Quaternion().setFromEuler(new THREE.Euler(
             (rng() - 0.5) * 0.38, rng() * Math.PI * 2, (rng() - 0.5) * 0.36,
           )),
           tint: new THREE.Color(scan.tints[i % scan.tints.length]),
-        });
+        };
+        placements.push(colony);
+        if (type !== 3 && scale > 0.8) {
+          const radii = size.clone().multiply(colony.scale).multiplyScalar(0.36 / span);
+          const core = new THREE.Vector3(0, radii.y, 0).applyQuaternion(colony.rotation).add(colony.position);
+          obstacles.add(core, radii, colony.rotation);
+        }
       }
       const colonies = scatter(geometry, material, placements);
       patches.push(colonies);
@@ -407,6 +420,7 @@ export function createSunlitReef(textures: SharedProceduralTextures, reducedDeta
 
   return {
     group,
+    obstacles,
     update(elapsed: number, visible: boolean) {
       group.visible = visible;
       if (!visible) return;

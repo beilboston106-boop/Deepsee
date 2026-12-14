@@ -11,8 +11,8 @@ export function DiveControls({ telemetry, engine }: DiveControlsProps) {
   const life = telemetry.wildlife;
   const verticalLabel = telemetry.verticalSpeedMps > 0.3 ? 'Rising' : telemetry.verticalSpeedMps < -0.3 ? 'Descending' : '';
   const directions = [
-    { label: 'Rise', key: 'Space', edge: 'RB', value: 1, Icon: ArrowUp },
-    { label: 'Dive', key: 'C', edge: 'LB', value: -1, Icon: ArrowDown },
+    { label: 'Rise', key: 'W', arrow: '↑', shortcut: 'ArrowUp', edge: 'RB', value: 1, Icon: ArrowUp },
+    { label: 'Dive', key: 'S', arrow: '↓', shortcut: 'ArrowDown', edge: 'LB', value: -1, Icon: ArrowDown },
   ];
   return (
     <>
@@ -36,13 +36,13 @@ export function DiveControls({ telemetry, engine }: DiveControlsProps) {
       )}
       <div className="dive-controls">
         {verticalLabel && <span className="dive-direction-status" aria-hidden="true">{verticalLabel}</span>}
-        {directions.map(({ label, key, edge, value, Icon }) => (
+        {directions.map(({ label, key, arrow, shortcut, edge, value, Icon }) => (
           <button
             key={label}
             type="button"
             className="dive-button"
             aria-label={`Hold to ${label.toLowerCase()}`}
-            aria-keyshortcuts={key}
+            aria-keyshortcuts={`${key} ${shortcut}`}
             onPointerDown={(event) => {
               if (event.button !== 0) return;
               event.currentTarget.setPointerCapture(event.pointerId);
@@ -59,7 +59,7 @@ export function DiveControls({ telemetry, engine }: DiveControlsProps) {
             onKeyUp={() => engine.current?.setVerticalInput(0)}
             onBlur={() => engine.current?.setVerticalInput(0)}
           >
-            <Icon size={17} /> {label} <kbd>{key} / {edge}</kbd>
+            <Icon size={17} /> {label} <kbd>{key} / {arrow} / {edge}</kbd>
           </button>
         ))}
         <button

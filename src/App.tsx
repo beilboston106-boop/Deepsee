@@ -372,7 +372,8 @@ export default function App() {
                 </label>
                 <details className="deepsee-controls-help">
                   <summary>Controls</summary>
-                  <p>Keyboard · WASD swim · Space rise · C dive · Shift burst · R spawn · L light</p>
+                  <p>Keyboard · W / ↑ rise · S / ↓ dive · A / D or ← / → turn · Z / X forward / reverse</p>
+                  <p>Shift burst · R spawn · L light</p>
                   <p>Gamepad · Left stick swim · Right stick look · RB rise · LB dive · RT burst · X spawn · Y light</p>
                   <p>VR · Left stick swim · Right stick turn · Right trigger rise · Left trigger dive · Grip burst</p>
                 </details>

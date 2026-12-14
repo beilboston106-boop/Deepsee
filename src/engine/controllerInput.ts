@@ -5,6 +5,17 @@ export interface PadSnapshot {
 
 const DEADZONE = 0.19;
 
+export function readKeyboardSwim(keys: ReadonlySet<string>) {
+  const axis = (positive: string[], negative: string[]) =>
+    Number(positive.some((key) => keys.has(key))) - Number(negative.some((key) => keys.has(key)));
+  return {
+    forward: axis(['KeyZ'], ['KeyX']),
+    turn: axis(['KeyD', 'ArrowRight'], ['KeyA', 'ArrowLeft']),
+    ascend: axis(['KeyW', 'ArrowUp', 'Space', 'PageUp'], ['KeyS', 'ArrowDown', 'KeyC', 'ControlLeft', 'KeyQ', 'PageDown']),
+    burst: keys.has('ShiftLeft') || keys.has('ShiftRight'),
+  };
+}
+
 export function stick(value = 0): number {
   const magnitude = Math.min(1, Math.abs(value));
   return magnitude <= DEADZONE ? 0 : Math.sign(value) * (magnitude - DEADZONE) / (1 - DEADZONE);
