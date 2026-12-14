@@ -5,6 +5,8 @@ import { GamePhase } from '../world/simulation';
 interface GameModalsProps {
   phase: GamePhase;
   audioLevels: AudioLevels;
+  tvMode: boolean;
+  onTvMode: (active: boolean) => void;
   onAudioChange: (levels: AudioLevels) => void;
   telemetry: HudTelemetry;
   onResume: () => void;
@@ -22,6 +24,8 @@ function formatRunDuration(sec: number): string {
 export function GameModals({
   phase,
   audioLevels,
+  tvMode,
+  onTvMode,
   onAudioChange,
   telemetry,
   onResume,
@@ -34,11 +38,15 @@ export function GameModals({
       <div className="deepsee-pause" role="dialog" aria-modal="true" aria-label="Paused">
         <div className="deepsee-pause-menu">
           <h2>Paused</h2>
-          <button type="button" className="deepsee-primary" onClick={onResume}>Resume</button>
+          <button type="button" className="deepsee-primary" data-gamepad-default onClick={onResume}>Resume</button>
           <details className="deepsee-settings">
             <summary>Settings</summary>
             <div className="deepsee-settings-options">
               <AudioSliders levels={audioLevels} onChange={onAudioChange} />
+              <label className="deepsee-tv-option">
+                <input type="checkbox" checked={tvMode} onChange={(event) => onTvMode(event.currentTarget.checked)} />
+                TV mode
+              </label>
               <button type="button" className="deepsee-secondary" onClick={onRestart}>Restart dive</button>
             </div>
           </details>

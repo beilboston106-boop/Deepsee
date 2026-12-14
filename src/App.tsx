@@ -30,6 +30,9 @@ import { WorldMapModal } from './components/WorldMapModal';
 import { SpeciesModal } from './components/SpeciesModal';
 import { GameModals } from './components/GameModals';
 import { LoadingScreen } from './components/LoadingScreen';
+import { DiveControls } from './components/DiveControls';
+import { useGamepadMenu } from './components/useGamepadMenu';
+import { wildlifeHabitatDepth } from './world/wildlife';
 import { AudioLevels, AudioSliders } from './components/AudioSliders';
 
 const EXPLORE_ORIGINS = OCEAN_LANDMARKS;
@@ -68,6 +71,7 @@ export default function App() {
   const [mapOpen, setMapOpen] = useState(false);
   const [speciesModalOpen, setSpeciesModalOpen] = useState(false);
   const [hudHidden, setHudHidden] = useState(false);
+  const [tvMode, setTvMode] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [vrSupported, setVrSupported] = useState(false);
   const [vrActive, setVrActive] = useState(false);
@@ -115,6 +119,9 @@ export default function App() {
     nearbyLandmark: CORAL_REEF_SITE.name,
     outcome: 'none',
     boostActive: false,
+    mode: 'voyage',
+    verticalSpeedMps: 0,
+    lampEnabled: false,
   });
 
   useEffect(() => {
@@ -154,25 +161,16 @@ export default function App() {
     });
   }, [showToast]);
 
-  const handleToggleVR = useCallback(async () => {
-    if (!engineRef.current) return;
-    const active = await engineRef.current.toggleVR();
-    if (!active && !vrActive) {
-      showToast(
-        vrSupported
-          ? 'Unable to open WebXR VR session'
-          : 'No VR headset detected — connect a WebXR headset to swim in VR',
-      );
-    }
-  }, [vrActive, vrSupported, showToast]);
-
   const startGame = useCallback(
     (mode: GameMode, overrideSpecies?: MarineSpecies) => {
       const sp = overrideSpecies || selectedSpecies;
-      const origin = mode === 'escape' && selectedOrigin.id === CORAL_REEF_SITE.id ? EXPLORE_ORIGINS[0] : selectedOrigin;
-      const depth = mode === 'escape' || origin.id === CORAL_REEF_SITE.id
+      const habitatDepth = mode === 'wildlife' ? wildlifeHabitatDepth(sp) : undefined;
+      const goOffshore = (mode === 'escape' && selectedOrigin.id === CORAL_REEF_SITE.id)
+        || (habitatDepth !== undefined && habitatDepth >= selectedOrigin.seafloorDepthM);
+      const origin = goOffshore ? EXPLORE_ORIGINS[0] : selectedOrigin;
+      const depth = habitatDepth ?? (mode === 'escape' || origin.id === CORAL_REEF_SITE.id
         ? origin.spawnDepthM
-        : Math.min(45, Math.round(origin.seafloorDepthM * 0.25));
+        : Math.min(45, Math.round(origin.seafloorDepthM * 0.25)));
       setDiveOrigin(origin);
       engineRef.current?.resetRun(sp, origin.lat, origin.lon, depth, mode);
       setPendingMode(mode);
@@ -186,6 +184,15 @@ export default function App() {
     [selectedSpecies, selectedOrigin],
   );
 
+  const handleToggleVR = useCallback(async () => {
+    if (!engineRef.current) return;
+    const active = await engineRef.current.toggleVR();
+    if (active && phase === 'title') startGame('voyage');
+    else if (!active && !vrActive) {
+      showToast(vrSupported ? 'Unable to open a WebXR session' : 'Connect a WebXR headset and open Deepsee in its browser.');
+    }
+  }, [phase, startGame, vrActive, vrSupported, showToast]);
+
   const openPicker = useCallback((mode: GameMode) => {
     setPendingMode(mode);
     setSpeciesModalOpen(true);
@@ -194,6 +201,15 @@ export default function App() {
   const handleLoadingComplete = useCallback(() => {
     setPhase('playing');
   }, []);
+
+  const handleBack = useCallback(() => {
+    if (mapOpen) setMapOpen(false);
+    else if (speciesModalOpen) setSpeciesModalOpen(false);
+    else if (phase === 'playing') setPhase('paused');
+    else if (phase === 'paused' || phase === 'loading') setPhase('playing');
+  }, [mapOpen, speciesModalOpen, phase]);
+
+  useGamepadMenu({ inMenu: phase !== 'playing' || mapOpen || speciesModalOpen, explorerPicker: speciesModalOpen, onBack: handleBack });
 
   // Global keyboard shortcuts (Title Enter, Pause Esc/P, Map M, Explorer E, View V, Swim Stroke B, Sonar F, HUD H)
   useEffect(() => {
@@ -216,23 +232,15 @@ export default function App() {
       }
 
       if (e.code === 'Escape' || e.code === 'KeyP') {
-        if (mapOpen) {
-          setMapOpen(false);
-          return;
-        }
-        if (speciesModalOpen) {
-          setSpeciesModalOpen(false);
-          return;
-        }
-        if (phase === 'playing') {
-          setPhase('paused');
-        } else if (phase === 'paused') {
-          setPhase('playing');
-        }
+        handleBack();
         return;
       }
 
-      if (phase === 'playing') {
+      if (mapOpen && e.code === 'KeyM') {
+        setMapOpen(false);
+        return;
+      }
+      if (phase === 'playing' && !mapOpen && !speciesModalOpen) {
         if (e.code === 'KeyM') {
           setMapOpen((v) => !v);
         } else if (e.code === 'KeyE' && !mapOpen) {
@@ -245,12 +253,16 @@ export default function App() {
           engineRef.current?.triggerSwimStroke();
         } else if (e.code === 'KeyH') {
           setHudHidden((v) => !v);
+        } else if (e.code === 'KeyL' && !e.repeat) {
+          engineRef.current?.toggleLamp();
+        } else if (e.code === 'KeyR' && !e.repeat) {
+          engineRef.current?.interact();
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [phase, mapOpen, speciesModalOpen, openPicker, toggleCameraMode]);
+  }, [phase, mapOpen, speciesModalOpen, openPicker, toggleCameraMode, handleBack]);
 
   const handleSpeciesSwitch = useCallback(
     (sp: MarineSpecies) => {
@@ -296,7 +308,7 @@ export default function App() {
   );
 
   return (
-    <div className="relative w-full h-full overflow-hidden bg-[#020812]">
+    <div className="relative w-full h-full overflow-hidden bg-[#020812]" data-tv-mode={tvMode ? 'on' : undefined}>
       {/* Isolated Full-Bleed 3D WebGL + WebXR Viewport */}
       <OceanWorldCanvas
         phase={phase}
@@ -306,10 +318,12 @@ export default function App() {
         musicVolume={audioLevels.music}
         effectsVolume={audioLevels.effects}
         pickerOpen={speciesModalOpen}
+        controlsBlocked={speciesModalOpen || mapOpen}
         onTelemetry={setTelemetry}
         onBreachEvent={handleBreachEvent}
         onCrushedEvent={handleCrushedEvent}
         onLandmarkDiscovered={handleLandmarkDiscovered}
+        onWildlifeEvent={showToast}
         onVRStatusChange={(supported, active) => {
           setVrSupported(supported);
           setVrActive(active);
@@ -331,7 +345,8 @@ export default function App() {
           <main className="deepsee-title-menu">
             <h1>Abyssal Run</h1>
             <div className="deepsee-title-actions">
-              <button type="button" className="deepsee-primary" onClick={() => openPicker('voyage')}>Choose explorer</button>
+              <button type="button" className="deepsee-primary" data-gamepad-default onClick={() => openPicker('voyage')}>Choose explorer</button>
+              <button type="button" className="deepsee-secondary" onClick={() => openPicker('wildlife')}>Live as a fish</button>
               <button type="button" className="deepsee-secondary" onClick={() => openPicker('escape')}>Deep-sea ascent</button>
             </div>
             <details className="deepsee-settings">
@@ -351,6 +366,16 @@ export default function App() {
                   </select>
                 </label>
                 <AudioSliders levels={audioLevels} onChange={setAudioLevels} />
+                <label className="deepsee-tv-option">
+                  <input type="checkbox" checked={tvMode} onChange={(event) => setTvMode(event.currentTarget.checked)} />
+                  TV mode
+                </label>
+                <details className="deepsee-controls-help">
+                  <summary>Controls</summary>
+                  <p>Keyboard · WASD swim · Space rise · C dive · Shift burst · R spawn · L light</p>
+                  <p>Gamepad · Left stick swim · Right stick look · RB rise · LB dive · RT burst · X spawn · Y light</p>
+                  <p>VR · Left stick swim · Right stick turn · Right trigger rise · Left trigger dive · Grip burst</p>
+                </details>
               </div>
             </details>
           </main>
@@ -367,7 +392,7 @@ export default function App() {
 
       {/* UNOBSTRUCTED PLAYING HUD OVERLAY (Top Perimeter Only — Zero Bottom Bar!) */}
       {phase === 'playing' && (
-        <div className="fixed inset-0 z-10 pointer-events-none">
+        <div className="fixed inset-0 z-10 pointer-events-none deepsee-playing">
           <div className="flex flex-col-reverse sm:flex-row sm:items-start justify-between gap-2 sm:gap-3 p-3 sm:p-4">
             {/* Top-Left Corner Cluster: Depth, Ocean, Coordinates, Speed & Warp */}
             {!hudHidden ? (
@@ -407,7 +432,7 @@ export default function App() {
                 </div>
 
                 {/* Compact Time Warp Strip cleanly tucked in top-left */}
-                <div className="pointer-events-auto flex items-center gap-1 w-fit bg-[#04101f]/82 border border-cyan-400/20 p-0.5 rounded-lg mt-0.5">
+                {telemetry.mode !== 'wildlife' && <div className="pointer-events-auto flex items-center gap-1 w-fit bg-[#04101f]/82 border border-cyan-400/20 p-0.5 rounded-lg mt-0.5">
                   {WARP_SCALES.map((ws) => (
                     <button
                       key={ws.value}
@@ -426,7 +451,7 @@ export default function App() {
                       {ws.label}
                     </button>
                   ))}
-                </div>
+                </div>}
               </div>
             ) : (
               <div />
@@ -599,6 +624,10 @@ export default function App() {
         </div>
       )}
 
+      {phase === 'playing' && !hudHidden && !mapOpen && !speciesModalOpen && (
+        <DiveControls telemetry={telemetry} engine={engineRef} />
+      )}
+
       {/* REAL-WORLD OCEAN MAP MODAL */}
       <WorldMapModal
         open={mapOpen}
@@ -623,6 +652,7 @@ export default function App() {
         open={speciesModalOpen}
         activeSpeciesId={phase === 'title' ? selectedSpecies.id : telemetry.speciesId}
         action={phase === 'title' ? 'Dive' : 'Switch explorer'}
+        fishOnly={phase === 'title' ? pendingMode === 'wildlife' : telemetry.mode === 'wildlife'}
         onSelect={(species) => {
           if (phase === 'title') {
             setSelectedSpecies(species);
@@ -639,9 +669,11 @@ export default function App() {
         phase={phase}
         telemetry={telemetry}
         audioLevels={audioLevels}
+        tvMode={tvMode}
+        onTvMode={setTvMode}
         onAudioChange={setAudioLevels}
         onResume={() => setPhase('playing')}
-        onRestart={() => startGame('voyage')}
+        onRestart={() => startGame(telemetry.mode)}
         onContinueVoyage={() => {
           engineRef.current?.teleportTo(telemetry.lat, telemetry.lon, 12);
           setPhase('playing');

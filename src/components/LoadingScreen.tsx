@@ -33,7 +33,7 @@ export function LoadingScreen({ open, speciesName, originName, onComplete }: Loa
         <p>{originName}</p>
         <h2>{speciesName}</h2>
       </div>
-      <button type="button" className="deepsee-secondary" data-testid="skip-loading-btn" onClick={onComplete}>
+      <button type="button" className="deepsee-secondary" data-gamepad-default data-testid="skip-loading-btn" onClick={onComplete}>
         Skip intro
       </button>
     </section>

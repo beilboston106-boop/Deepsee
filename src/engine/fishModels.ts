@@ -117,6 +117,7 @@ export function makeFishMaterial(
   style: SwimStyle,
   extent: THREE.Vector3,
   instanced: boolean,
+  surfaceStyle: 'scaled' | 'smooth' = 'scaled',
 ) {
   const material = new THREE.MeshPhysicalMaterial({
     map: source.map,
@@ -135,8 +136,11 @@ export function makeFishMaterial(
     sheenRoughness: 0.58,
     side: THREE.DoubleSide,
   });
+  const scaled = surfaceStyle === 'scaled';
+  material.roughness = scaled ? 0.44 : 0.54;
+  material.clearcoatRoughness = scaled ? 0.24 : 0.34;
   const styleIndex = ['lateral', 'vertical', 'wing', 'ribbon', 'scull'].indexOf(style);
-  material.customProgramCacheKey = () => 'fish-motion-' + style + '-' + instanced;
+  material.customProgramCacheKey = () => 'fish-motion-' + style + '-' + instanced + '-' + surfaceStyle;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.fishPhase = animation.phase;
     shader.uniforms.fishStrength = animation.strength;
@@ -145,6 +149,7 @@ export function makeFishMaterial(
       uniform vec3 fishExtent;
       uniform float fishPhase;
       uniform float fishStrength;
+      varying vec3 skinSample;
 
       float phaseForFish() {
         #ifdef USE_INSTANCING
@@ -175,6 +180,10 @@ export function makeFishMaterial(
           p.x += sin(phase - abs(p.y) * 4.7) * fin * fishStrength;
         #else
           p.x += flick * tail * fishStrength;
+          float flare = smoothstep(0.22, 0.49, abs(p.x) / max(0.02, fishExtent.x));
+          float shoulder = smoothstep(0.14, 0.26, along) * (1.0 - smoothstep(0.44, 0.54, along));
+          p.y += sin(phase * 0.76 - along * 5.3 - abs(p.x) * 2.5) * flare * shoulder * fishStrength * 0.22;
+          p.x *= 1.0 + sin(phase * 0.43) * shoulder * (1.0 - flare) * 0.018;
         #endif
         return p;
       }
@@ -191,7 +200,17 @@ export function makeFishMaterial(
       '#include <beginnormal_vertex>\nobjectNormal = swimNormal(position, objectNormal);',
     ).replace(
       '#include <begin_vertex>',
-      '#include <begin_vertex>\ntransformed = swimPosition(transformed);',
+      '#include <begin_vertex>\nskinSample = position;\ntransformed = swimPosition(transformed);',
+    );
+    shader.fragmentShader = 'varying vec3 skinSample;\n' + shader.fragmentShader.replace(
+      '#include <roughnessmap_fragment>',
+      `#include <roughnessmap_fragment>
+       float flank = smoothstep(0.0, 0.12, abs(skinSample.x));
+       vec3 grain = skinSample * ${scaled ? '236.0' : '91.0'};
+       float filterWidth = max(length(fwidth(grain)), 0.01);
+       float detail = sin(grain.z + sin(grain.y * 1.4)) * cos(grain.y + grain.x * 0.56);
+       float textureFade = 1.0 - smoothstep(0.7, 3.2, filterWidth);
+       roughnessFactor = clamp(roughnessFactor + detail * textureFade * 0.067 - flank * 0.075, 0.23, 0.94);`,
     );
   };
   return material;
@@ -263,7 +282,8 @@ export function createDetailedFish(species: MarineSpecies, dimensions: THREE.Vec
   void loadFishModel(pose).then((model) => {
     if (disposed) return;
     for (const surface of model.surfaces) {
-      const material = makeFishMaterial(surface.material, motion, species.tailMotion as SwimStyle, model.size, false);
+      const surfaceStyle = ['orca', 'sperm_whale', 'manta', 'mako', 'greenland_shark'].includes(species.id) ? 'smooth' : 'scaled';
+      const material = makeFishMaterial(surface.material, motion, species.tailMotion as SwimStyle, model.size, false, surfaceStyle);
       materials.push(material);
       const mesh = new THREE.Mesh(surface.geometry, material);
       mesh.receiveShadow = true;

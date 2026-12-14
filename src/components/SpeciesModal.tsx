@@ -1,6 +1,7 @@
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { SpeciesPreview } from '../engine/SpeciesPreview';
+import { foodForSpecies } from '../world/wildlife';
 import { MARINE_SPECIES, MarineSpecies } from '../world/species';
 import { EXPLORER_NOTES } from '../world/explorerNotes';
 
@@ -8,6 +9,7 @@ interface SpeciesModalProps {
   open: boolean;
   activeSpeciesId: string;
   action: 'Dive' | 'Switch explorer';
+  fishOnly?: boolean;
   onSelect: (species: MarineSpecies) => void;
   onClose: () => void;
 }
@@ -16,20 +18,24 @@ export function SpeciesModal(props: SpeciesModalProps) {
   return props.open ? <ExplorerPicker {...props} /> : null;
 }
 
-function ExplorerPicker({ activeSpeciesId, action, onSelect, onClose }: SpeciesModalProps) {
-  const [index, setIndex] = useState(() => Math.max(0, MARINE_SPECIES.findIndex((entry) => entry.id === activeSpeciesId)));
+const WILDLIFE_SPECIES = MARINE_SPECIES.filter((species) => foodForSpecies(species));
+
+function ExplorerPicker({ activeSpeciesId, action, onSelect, onClose, fishOnly }: SpeciesModalProps) {
+  const options = fishOnly ? WILDLIFE_SPECIES : MARINE_SPECIES;
+  const [index, setIndex] = useState(() => Math.max(0, options.findIndex((entry) => entry.id === activeSpeciesId)));
   const dialog = useRef<HTMLDialogElement>(null);
-  const species = MARINE_SPECIES[index];
+  const species = options[index];
   const notes = EXPLORER_NOTES[species.id];
 
   useEffect(() => {
     const element = dialog.current;
     element?.showModal();
+    element?.querySelector<HTMLElement>('[data-gamepad-default]')?.focus({ preventScroll: true });
     return () => element?.close();
   }, []);
 
   function browse(direction: number) {
-    setIndex((current) => (current + direction + MARINE_SPECIES.length) % MARINE_SPECIES.length);
+    setIndex((current) => (current + direction + options.length) % options.length);
   }
 
   return (
@@ -68,7 +74,7 @@ function ExplorerPicker({ activeSpeciesId, action, onSelect, onClose }: SpeciesM
           <p><strong>{species.id === 'diver' ? 'Dive technique' : 'Adaptation'}</strong> {notes.trait}</p>
           {notes.source && <a href={notes.source} target="_blank" rel="noreferrer" aria-label={'Read more about ' + species.name}>Species guide ↗</a>}
         </div>
-        <button type="button" className="deepsee-primary explorer-confirm" data-start={action === 'Dive' ? 'true' : undefined} onClick={() => {
+        <button type="button" className="deepsee-primary explorer-confirm" data-gamepad-default data-start={action === 'Dive' ? 'true' : undefined} onClick={() => {
           onSelect(species);
           onClose();
         }}>{action}</button>

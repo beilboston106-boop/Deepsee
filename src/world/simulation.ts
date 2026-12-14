@@ -1,7 +1,7 @@
 import { kmhToMps, MarineSpecies } from './species';
 import { getOceanInfo, haversineDistanceKm, initialBearingDeg, stepLatLon } from './earthOcean';
 
-export type GameMode = 'escape' | 'voyage';
+export type GameMode = 'escape' | 'voyage' | 'wildlife';
 export type GamePhase = 'title' | 'loading' | 'playing' | 'paused' | 'gameover';
 export type CameraMode = 'third' | 'first';
 
@@ -65,7 +65,7 @@ export function createInitialPlayerState(
     stamina: 100,
     pressureIntegrity: 100,
     boostActive: false,
-    hasBreached: mode === 'voyage' || spawnDepthM <= 2,
+    hasBreached: mode !== 'escape' || spawnDepthM <= 2,
     elapsedRunSec: 0,
     distanceSwumKm: 0,
     maxDepthEscapedM: spawnDepthM,
@@ -125,7 +125,7 @@ export function stepPlayerSimulation(
   const wantsBoost = input.boost && state.stamina > 2 && (Math.abs(input.forward) > 0.05 || Math.abs(input.ascend) > 0.05 || strokeSurge > 0.1);
   state.boostActive = wantsBoost || strokeSurge > 0.35;
   if (wantsBoost) {
-    state.stamina = Math.max(15, state.stamina - sp.staminaDrainPerSec * 0.55 * dt);
+    state.stamina = Math.max(0, state.stamina - sp.staminaDrainPerSec * 0.55 * dt);
   } else {
     state.stamina = Math.min(100, state.stamina + 14.0 * dt);
   }
@@ -136,10 +136,10 @@ export function stepPlayerSimulation(
     targetSpeed = Math.max(cruiseMps * 0.9, burstMps * (0.65 + strokeSurge * 0.35));
   } else if (input.forward > 0.01) {
     targetSpeed = wantsBoost ? burstMps : cruiseMps * input.forward;
-  } else if (input.forward < -0.01) {
-    targetSpeed = cruiseMps * 0.35 * input.forward;
   } else if (Math.abs(input.ascend) > 0.05) {
     targetSpeed = wantsBoost ? burstMps * 0.78 : cruiseMps * 0.82;
+  } else if (input.forward < -0.01) {
+    targetSpeed = cruiseMps * 0.35 * input.forward;
   } else {
     // Serene forward idle glide
     targetSpeed = cruiseMps * 0.18;
@@ -160,7 +160,13 @@ export function stepPlayerSimulation(
   const velEastMps = Math.sin(state.headingRad) * horizSpeed + ocean.currentEastMps * 0.35;
 
   // Vertical speed (positive y = ascending toward surface)
-  const climbComponent = state.speedMps * sinPitch + updraftBoost;
+  const swimClimb = state.speedMps * sinPitch;
+  const verticalAuthority = (wantsBoost ? burstMps : cruiseMps) * 0.68 * input.ascend;
+  const climbComponent = (
+    input.ascend > 0.05 ? Math.max(swimClimb, verticalAuthority)
+      : input.ascend < -0.05 ? Math.min(swimClimb, verticalAuthority)
+      : swimClimb
+  ) + updraftBoost;
   state.verticalVelMps += (climbComponent - state.verticalVelMps) * (1 - Math.exp(-8 * dt));
 
   // Surface breaching physics: if above water (depthM < 0), gravity pulls back into sea!

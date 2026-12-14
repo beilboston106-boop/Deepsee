@@ -1,3 +1,6 @@
+import { readGamepadSwim, readXrSwim, standardGamepad } from './controllerInput';
+import { createWildlife } from './oceanWildlife';
+import type { WildlifeStatus } from '../world/wildlife';
 import { createInstancedFish, PELAGIC_FISH_MODEL } from './fishModels';
 import { useEffect, useRef } from 'react';
 import { createSunlitReef, reefBedHeight } from './sunlitReef';
@@ -15,9 +18,10 @@ import {
   OCEAN_LANDMARKS,
   isSunlitReefSite,
 } from '../world/earthOcean';
-import { kmhToKnots, MarineSpecies } from '../world/species';
+import { kmhToKnots, MarineSpecies, SPECIES_BY_ID } from '../world/species';
 import {
   CameraMode,
+  createInitialPlayerState,
   GameMode,
   GamePhase,
   getWaypointNav,
@@ -61,6 +65,10 @@ export interface HudTelemetry {
   nearbyLandmark: string | null;
   outcome: 'none' | 'escaped' | 'crushed';
   boostActive: boolean;
+  mode: GameMode;
+  verticalSpeedMps: number;
+  lampEnabled: boolean;
+  wildlife?: WildlifeStatus;
 }
 
 export interface WorldEngineHandle {
@@ -71,6 +79,9 @@ export interface WorldEngineHandle {
   setTimeScale: (scale: number) => void;
   triggerSonarPing: () => void;
   triggerSwimStroke: () => void;
+  setVerticalInput: (direction: number) => void;
+  interact: () => void;
+  toggleLamp: () => void;
   toggleVR: () => Promise<boolean>;
 }
 
@@ -82,10 +93,12 @@ interface OceanWorldCanvasProps {
   musicVolume: number;
   effectsVolume: number;
   pickerOpen: boolean;
+  controlsBlocked: boolean;
   onTelemetry: (data: HudTelemetry) => void;
   onBreachEvent: (snapshot: HudTelemetry) => void;
   onCrushedEvent: (snapshot: HudTelemetry) => void;
   onLandmarkDiscovered: (name: string) => void;
+  onWildlifeEvent: (message: string) => void;
   onVRStatusChange?: (supported: boolean, active: boolean) => void;
   engineRef: React.MutableRefObject<WorldEngineHandle | null>;
 }
@@ -115,33 +128,39 @@ export function OceanWorldCanvas({
   musicVolume,
   effectsVolume,
   pickerOpen,
+  controlsBlocked,
   onTelemetry,
   onBreachEvent,
   onCrushedEvent,
   onLandmarkDiscovered,
+  onWildlifeEvent,
   onVRStatusChange,
   engineRef,
 }: OceanWorldCanvasProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const phaseRef = useRef<GamePhase>(phase);
   const pickerOpenRef = useRef(pickerOpen);
+  const controlsBlockedRef = useRef(controlsBlocked);
   const cameraModeRef = useRef<CameraMode>(cameraMode);
   const callbacksRef = useRef({
     onTelemetry,
     onBreachEvent,
     onCrushedEvent,
     onLandmarkDiscovered,
+    onWildlifeEvent,
     onVRStatusChange,
   });
 
   phaseRef.current = phase;
   pickerOpenRef.current = pickerOpen;
+  controlsBlockedRef.current = controlsBlocked;
   cameraModeRef.current = cameraMode;
   callbacksRef.current = {
     onTelemetry,
     onBreachEvent,
     onCrushedEvent,
     onLandmarkDiscovered,
+    onWildlifeEvent,
     onVRStatusChange,
   };
 
@@ -278,12 +297,14 @@ export function OceanWorldCanvas({
 
     const onXRSessionStart = () => {
       vrSessionActive = true;
+      if (isSoftwareGl) { clearTimeout(frameId); renderer.setAnimationLoop(tick); }
       prevCtrl0Pos.copy(xrCtrl0.position);
       prevCtrl1Pos.copy(xrCtrl1.position);
       callbacksRef.current.onVRStatusChange?.(vrSupported, true);
     };
     const onXRSessionEnd = () => {
       vrSessionActive = false;
+      if (isSoftwareGl) { renderer.setAnimationLoop(null); frameId = window.setTimeout(tick, 0); }
       playerCamRig.position.set(0, 0, 0);
       playerCamRig.quaternion.identity();
       callbacksRef.current.onVRStatusChange?.(vrSupported, false);
@@ -314,6 +335,10 @@ export function OceanWorldCanvas({
     scene.add(heroLight);
     const heroRimLight = new THREE.PointLight('#0ea5e9', 3.4, 22, 1.4);
     scene.add(heroRimLight);
+    const diveLamp = new THREE.SpotLight('#f2f1de', 0, 42, 0.36, 0.67, 1.55);
+    scene.add(diveLamp, diveLamp.target);
+    let lampOverride: boolean | undefined;
+    const lampEnabled = () => lampOverride ?? sim.depthM >= 185;
 
     // Above-water atmospheric sky dome (visible upon breaching surface)
     const sky = new Sky();
@@ -590,118 +615,43 @@ export function OceanWorldCanvas({
     scene.add(schoolMesh);
     const pelagicSchool = createInstancedFish(scene, schoolMesh, PELAGIC_FISH_MODEL, 0.058);
 
-    // Abyssal Stalker Predators (composite body + dorsal fin + tail fin + pectoral fins + glowing eyes)
-    const stalkerCount = 4;
-    const stalkers: Array<{
-      group: THREE.Group;
-      lightMat: THREE.MeshStandardMaterial;
-      x: number;
-      y: number;
-      z: number;
-      phase: number;
-      telegraphTimer: number;
-      lungeDir: THREE.Vector3;
-    }> = [];
-    const stalkerLathePts: THREE.Vector2[] = [
-      new THREE.Vector2(0.01, -2.15),
-      new THREE.Vector2(0.18, -1.6),
-      new THREE.Vector2(0.45, -0.8),
-      new THREE.Vector2(0.76, 0.25),
-      new THREE.Vector2(0.84, 1.05),
-      new THREE.Vector2(0.56, 1.75),
-      new THREE.Vector2(0.02, 2.28),
-    ];
-    const stalkerBodyGeo = new THREE.LatheGeometry(stalkerLathePts, 16);
-    stalkerBodyGeo.rotateX(Math.PI / 2);
-    stalkerBodyGeo.scale(0.82, 1.08, 1.0);
-    stalkerBodyGeo.computeTangents();
-
-    const stalkerDorsalShape = new THREE.Shape();
-    stalkerDorsalShape.moveTo(0, 0);
-    stalkerDorsalShape.lineTo(-0.9, 1.05);
-    stalkerDorsalShape.lineTo(-1.4, 0.75);
-    stalkerDorsalShape.lineTo(-1.2, 0);
-    stalkerDorsalShape.closePath();
-    const stalkerDorsalGeo = new THREE.ExtrudeGeometry(stalkerDorsalShape, {
-      depth: 0.08,
-      bevelEnabled: false,
-    });
-    stalkerDorsalGeo.rotateY(-Math.PI / 2);
-
-    const stalkerTailShape = new THREE.Shape();
-    stalkerTailShape.moveTo(0, 0.14);
-    stalkerTailShape.lineTo(-1.15, 1.15);
-    stalkerTailShape.lineTo(-0.72, 0);
-    stalkerTailShape.lineTo(-1.1, -0.95);
-    stalkerTailShape.lineTo(0, -0.14);
-    stalkerTailShape.closePath();
-    const stalkerTailGeo = new THREE.ExtrudeGeometry(stalkerTailShape, {
-      depth: 0.06,
-      bevelEnabled: false,
-    });
-    stalkerTailGeo.rotateY(-Math.PI / 2);
-
-    const stalkerPecShape = new THREE.Shape();
-    stalkerPecShape.moveTo(0, 0.16);
-    stalkerPecShape.lineTo(0.88, -0.32);
-    stalkerPecShape.lineTo(0.62, -0.48);
-    stalkerPecShape.lineTo(0, -0.18);
-    stalkerPecShape.closePath();
-    const stalkerPecGeo = new THREE.ExtrudeGeometry(stalkerPecShape, {
-      depth: 0.04,
-      bevelEnabled: false,
-    });
-    stalkerPecGeo.rotateX(Math.PI / 2);
-
-    const stalkerBodyMat = new THREE.MeshPhysicalMaterial({
-      color: '#1b2434',
-      roughness: 0.38,
-      metalness: 0.18,
-      clearcoat: 0.85,
-      normalMap: textures.scaleNormalMap,
-      normalScale: new THREE.Vector2(0.32, 0.32),
-    });
-    const stalkerFinMat = new THREE.MeshPhysicalMaterial({
-      color: '#0f172a',
-      roughness: 0.45,
-      metalness: 0.12,
-      clearcoat: 0.65,
-    });
-    const stalkerEyeGeo = new THREE.SphereGeometry(0.16, 12, 12);
-    for (let i = 0; i < stalkerCount; i++) {
-      const g = new THREE.Group();
-      const b = new THREE.Mesh(stalkerBodyGeo, stalkerBodyMat);
-      const dorsal = new THREE.Mesh(stalkerDorsalGeo, stalkerFinMat);
-      dorsal.position.set(0.04, 0.72, 0.65);
-      const tail = new THREE.Mesh(stalkerTailGeo, stalkerFinMat);
-      tail.position.set(0.03, 0, -2.0);
-      const pecL = new THREE.Mesh(stalkerPecGeo, stalkerFinMat);
-      pecL.position.set(0.42, -0.25, 0.65);
-      pecL.rotation.z = -0.28;
-      const pecR = new THREE.Mesh(stalkerPecGeo, stalkerFinMat);
-      pecR.scale.x = -1;
-      pecR.position.set(-0.42, -0.25, 0.65);
-      pecR.rotation.z = 0.28;
-      const lm = new THREE.MeshStandardMaterial({
-        color: '#67e8f9',
-        emissive: '#06b6d4',
-        emissiveIntensity: 1.4,
-      });
-      const eL = new THREE.Mesh(stalkerEyeGeo, lm);
-      const eR = new THREE.Mesh(stalkerEyeGeo, lm);
-      eL.position.set(0.46, 0.22, 1.38);
-      eR.position.set(-0.46, 0.22, 1.38);
-      g.add(b, dorsal, tail, pecL, pecR, eL, eR);
-      scene.add(g);
-      stalkers.push({
-        group: g,
-        lightMat: lm,
-        x: (i % 2 === 0 ? 1 : -1) * (20 + i * 8),
-        y: -Math.max(30, initialSim.depthM - 10 - i * 25),
-        z: -24 - i * 18,
-        phase: i * 1.7,
-        telegraphTimer: 0,
-        lungeDir: new THREE.Vector3(0, 0, 1),
+    const residents: FishRig[] = [];
+    let residentSpecies: MarineSpecies | undefined;
+    const releaseResidents = () => {
+      while (residents.length) {
+        const rig = residents.pop()!;
+        scene.remove(rig.root);
+        rig.dispose();
+      }
+    };
+    function updateResidents(depth: number, time: number, origin: THREE.Vector3) {
+      const id = depth >= 6000 ? 'snailfish' : depth >= 460 && depth < 1850 ? 'anglerfish'
+        : depth >= 190 && depth < 460 ? 'oarfish' : undefined;
+      const species = id ? SPECIES_BY_ID[id] : undefined;
+      if (species !== residentSpecies) {
+        releaseResidents();
+        residentSpecies = species;
+        if (species) {
+          const count = id === 'oarfish' ? 3 : 2;
+          for (let i = 0; i < count; i++) {
+            const rig = buildProceduralFish(species, maxAniso);
+            rig.root.scale.multiplyScalar(id === 'oarfish' ? 1 : 0.40);
+            residents.push(rig);
+            scene.add(rig.root);
+          }
+        }
+      }
+      if (!species) return;
+      residents.forEach((rig, i) => {
+        const phase = time * 0.052 + i * 2.7;
+        const radius = 11 + i * 8.6;
+        rig.root.position.set(
+          origin.x + Math.cos(phase) * radius,
+          Math.min(-6, origin.y + (i - 1) * 3.6 + Math.sin(phase * 0.7) * 3),
+          origin.z + Math.sin(phase) * radius,
+        );
+        rig.root.rotation.set(id === 'oarfish' ? 0.46 : Math.sin(phase * 0.4) * 0.07, -phase + Math.PI, 0.06 * Math.sin(phase));
+        animateFishRig(rig, species, time + i * 2, 0.43, false);
       });
     }
 
@@ -793,6 +743,11 @@ export function OceanWorldCanvas({
 
     // Local 3D world position (y = -sim.depthM)
     const playerWorldPos = new THREE.Vector3(0, -sim.depthM, 0);
+    const wildlife = createWildlife(scene, maxAniso, (message) => callbacksRef.current.onWildlifeEvent(message));
+    wildlife.reset(sim, playerWorldPos);
+    let touchVertical = 0;
+    let heldActions = { stroke: false, interact: false, lamp: false };
+    const toggleLamp = () => { lampOverride = !lampEnabled(); };
     let trauma = 0;
     let timeSinceHudEmit = 0;
     let elapsed = 0;
@@ -811,12 +766,13 @@ export function OceanWorldCanvas({
     const clearInputs = () => {
       keys.clear();
       pointerDown = false;
+      touchVertical = 0;
     };
 
     const unlockAudio = () => audio.unlock();
     const onKeyDown = (e: KeyboardEvent) => {
-      if (pickerOpenRef.current || e.defaultPrevented || (e.target instanceof HTMLElement && e.target.closest('button, input, select, summary, dialog'))) return;
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
+      if (controlsBlockedRef.current || e.defaultPrevented || (e.target instanceof HTMLElement && e.target.closest('button, input, select, summary, dialog'))) return;
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'PageUp', 'PageDown'].includes(e.code)) {
         if (phaseRef.current === 'playing') e.preventDefault();
       }
       keys.add(e.code);
@@ -898,6 +854,10 @@ export function OceanWorldCanvas({
         nearbyLandmark,
         outcome: sim.outcome,
         boostActive: sim.boostActive,
+        mode: sim.mode,
+        verticalSpeedMps: sim.verticalVelMps,
+        lampEnabled: lampEnabled(),
+        wildlife: wildlife.snapshot(),
       };
     };
 
@@ -911,34 +871,16 @@ export function OceanWorldCanvas({
     engineRef.current = {
       resetRun: (species, lat, lon, depthM, mode) => {
         sim = {
-          mode,
-          species,
-          lat,
-          lon,
-          depthM,
-          headingRad: 0,
-          pitchRad: mode === 'escape' ? 0.25 : 0,
-          rollRad: 0,
-          speedMps: 0,
-          verticalVelMps: 0,
-          stamina: 100,
-          pressureIntegrity: 100,
-          boostActive: false,
-          hasBreached: mode === 'voyage' || depthM <= 2,
-          elapsedRunSec: 0,
-          distanceSwumKm: 0,
-          maxDepthEscapedM: depthM,
-          topSpeedKmh: 0,
-          timeScale: 1,
+          ...createInitialPlayerState(species, lat, lon, depthM, mode),
           waypointId: sim.waypointId,
           waypointLat: sim.waypointLat,
           waypointLon: sim.waypointLon,
           waypointName: sim.waypointName,
-          hitLandWarning: false,
           discoveredLandmarks: [...sim.discoveredLandmarks],
-          outcome: 'none',
         };
+        lampOverride = undefined;
         playerWorldPos.set(0, -depthM, 0);
+        wildlife.reset(sim, playerWorldPos);
         // Reset pickups and updrafts around new depth
         for (let i = 0; i < pickupCount; i++) {
           const ang = (i / pickupCount) * Math.PI * 2;
@@ -964,6 +906,7 @@ export function OceanWorldCanvas({
       },
       switchSpecies: (species) => {
         sim.species = species;
+        wildlife.reset(sim, playerWorldPos);
         swapFishRig(species);
         callbacksRef.current.onTelemetry(buildTelemetrySnapshot());
       },
@@ -980,10 +923,11 @@ export function OceanWorldCanvas({
         sim.depthM = depthM;
         sim.pressureIntegrity = 100;
         sim.stamina = 100;
-        sim.mode = 'voyage';
+        if (sim.mode === 'escape') sim.mode = 'voyage';
         sim.hasBreached = true;
         sim.outcome = 'none';
-        playerWorldPos.y = -depthM;
+        playerWorldPos.set(0, -depthM, 0);
+        wildlife.reset(sim, playerWorldPos);
         callbacksRef.current.onTelemetry(buildTelemetrySnapshot());
       },
       setTimeScale: (scale) => {
@@ -999,6 +943,9 @@ export function OceanWorldCanvas({
         audio.unlock();
         audio.playSwimStroke();
       },
+      setVerticalInput: (direction) => { touchVertical = direction; },
+      interact: () => wildlife.interact(playerWorldPos),
+      toggleLamp,
       toggleVR: async () => {
         const currentSession = renderer.xr.getSession();
         if (currentSession) {
@@ -1007,8 +954,6 @@ export function OceanWorldCanvas({
         }
         if (!xrNav) return false;
         try {
-          const supported = await xrNav.isSessionSupported('immersive-vr');
-          if (!supported) return false;
           const session = await xrNav.requestSession('immersive-vr', {
             optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'],
           });
@@ -1177,18 +1122,6 @@ export function OceanWorldCanvas({
           bubbleLife[idx] = 1.0;
         }
 
-        // Gentle escort leviathans gliding alongside in formation
-        for (let i = 0; i < stalkerCount; i++) {
-          const st = stalkers[i];
-          const side = i % 2 === 0 ? 1 : -1;
-          st.x = swimX + side * (16 + i * 4.5);
-          st.y = swimY + (i - 1.5) * 3.2 + Math.sin(elapsed + i) * 1.1;
-          st.z = swimZ - 10 + i * 6;
-          st.group.position.set(st.x, st.y, st.z);
-          st.group.lookAt(st.x, st.y, st.z - 12);
-          st.lightMat.emissiveIntensity = 1.5 + Math.sin(elapsed * 2 + i) * 0.35;
-        }
-
         // 3 Dynamic FIFA Broadcast Camera Cuts (intimate, rock-free hero framing)
         const viewDist = 5.2 + Math.min(2.8, sim.species.lengthM * 0.25);
         if (introElapsed < 3.4) {
@@ -1251,51 +1184,58 @@ export function OceanWorldCanvas({
         wasShowcase = false;
         elapsed += dt;
 
-        // Read keyboard, pointer, and WebXR controller swimming inputs
-        let forward = 0;
-        if (keys.has('KeyW') || keys.has('ArrowUp')) forward += 1;
-        if (keys.has('KeyS') || keys.has('ArrowDown')) forward -= 1;
-
-        let strafe = 0;
-        if (keys.has('KeyD') || keys.has('ArrowRight')) strafe += 1;
-        if (keys.has('KeyA') || keys.has('ArrowLeft')) strafe -= 1;
-
-        let ascend = 0;
-        if (keys.has('Space') || keys.has('KeyE')) ascend += 1;
-        if (keys.has('KeyC') || keys.has('ControlLeft') || keys.has('KeyQ')) ascend -= 1;
-
-        const boost = keys.has('ShiftLeft') || keys.has('ShiftRight');
-
-        // Decay natural swim stroke surge & check WebXR breaststroke motion / thumbsticks
+        // The movement model uses the same axes for keyboard, a standard pad, and WebXR.
+        const blocked = controlsBlockedRef.current;
+        if (blocked) clearInputs();
+        const keyboard = (positive: string[], negative: string[]) =>
+          Number(positive.some((key) => keys.has(key))) - Number(negative.some((key) => keys.has(key)));
+        let forward = keyboard(['KeyW', 'ArrowUp'], ['KeyS', 'ArrowDown']);
+        let strafe = keyboard(['KeyD', 'ArrowRight'], ['KeyA', 'ArrowLeft']);
+        let ascend = keyboard(['Space', 'PageUp'], ['KeyC', 'ControlLeft', 'KeyQ', 'PageDown']) + touchVertical;
+        let boost = keys.has('ShiftLeft') || keys.has('ShiftRight');
+        let yawDelta = yawDeltaQueue;
+        let pitchDelta = pitchDeltaQueue;
+        yawDeltaQueue = 0;
+        pitchDeltaQueue = 0;
         swimStrokeImpulse = Math.max(0, swimStrokeImpulse - dt * 1.45);
-        if (renderer.xr.isPresenting) {
-          const d0 = xrCtrl0.position.distanceTo(prevCtrl0Pos);
-          const d1 = xrCtrl1.position.distanceTo(prevCtrl1Pos);
-          const ctrlStrokeSpeed = (d0 + d1) / Math.max(0.001, dt);
-          if (ctrlStrokeSpeed > 0.35) {
-            swimStrokeImpulse = Math.min(1, swimStrokeImpulse + ctrlStrokeSpeed * 0.25);
+
+        const xrInputSources = renderer.xr.getSession()?.inputSources;
+        const pad = blocked || renderer.xr.isPresenting ? undefined : standardGamepad();
+        const gamepad = pad ? readGamepadSwim(pad) : undefined;
+        const xrInput = !blocked && xrInputSources ? readXrSwim(xrInputSources) : undefined;
+        const controller = xrInput ?? gamepad;
+        if (controller) {
+          forward += controller.forward;
+          strafe += controller.turn;
+          ascend += controller.ascend;
+          boost ||= controller.burst;
+        }
+        if (gamepad) {
+          yawDelta += gamepad.lookX * dt * 1.7;
+          pitchDelta += gamepad.lookY * dt * 1.15;
+        }
+        if (xrInput) {
+          const ctrlDistance = xrCtrl0.position.distanceTo(prevCtrl0Pos) + xrCtrl1.position.distanceTo(prevCtrl1Pos);
+          const strokeSpeed = ctrlDistance / Math.max(0.001, dt);
+          if (xrInputSources!.length >= 2 && strokeSpeed > 0.42) {
+            swimStrokeImpulse = Math.min(1, swimStrokeImpulse + strokeSpeed * dt * 3.0);
           }
           prevCtrl0Pos.copy(xrCtrl0.position);
           prevCtrl1Pos.copy(xrCtrl1.position);
-
-          const session = renderer.xr.getSession();
-          if (session) {
-            for (const src of session.inputSources) {
-              const gp = src.gamepad;
-              if (!gp || gp.axes.length < 4) continue;
-              const axX = gp.axes[2] || 0;
-              const axY = gp.axes[3] || 0;
-              if (Math.abs(axX) > 0.18) strafe += axX;
-              if (Math.abs(axY) > 0.18) forward -= axY;
-              if (gp.buttons[0]?.pressed) swimStrokeImpulse = Math.max(swimStrokeImpulse, 0.85);
-            }
-          }
         }
 
-        const yawDelta = yawDeltaQueue;
-        const pitchDelta = pitchDeltaQueue;
-        yawDeltaQueue = 0;
-        pitchDeltaQueue = 0;
+        const actions = { stroke: gamepad?.stroke ?? false, interact: controller?.interact ?? false, lamp: controller?.lamp ?? false };
+        if (actions.stroke && !heldActions.stroke) {
+          audio.unlock();
+          audio.playSwimStroke();
+          swimStrokeImpulse = 1;
+        }
+        if (actions.interact && !heldActions.interact) wildlife.interact(playerWorldPos);
+        if (actions.lamp && !heldActions.lamp) toggleLamp();
+        heldActions = actions;
+        forward = THREE.MathUtils.clamp(forward, -1, 1);
+        strafe = THREE.MathUtils.clamp(strafe, -1, 1);
+        ascend = THREE.MathUtils.clamp(ascend, -1, 1);
 
         // Check hydrothermal updraft rings
         let updraftLift = 0;
@@ -1304,7 +1244,7 @@ export function OceanWorldCanvas({
           const dx = playerWorldPos.x - u.x;
           const dy = playerWorldPos.y - u.y;
           const dz = playerWorldPos.z - u.z;
-          if (dx * dx + dz * dz < 36 && Math.abs(dy) < 9) {
+          if (sim.mode === 'escape' && dx * dx + dz * dz < 36 && Math.abs(dy) < 9) {
             updraftLift = 14.0;
             sim.stamina = Math.min(100, sim.stamina + 35 * dt);
             sim.pressureIntegrity = Math.min(100, sim.pressureIntegrity + 25 * dt);
@@ -1334,6 +1274,9 @@ export function OceanWorldCanvas({
           }
         }
         playerWorldPos.y = -sim.depthM;
+        const habitatBottom = reefVisible ? reefBedHeight(playerWorldPos.x, playerWorldPos.z)
+          : -getOceanInfo(sim.lat, sim.lon, sim.depthM).seafloorDepthM;
+        if (!blocked) wildlife.update(sim, playerWorldPos, dt, habitatBottom);
 
         if (stepOut.justBreached) {
           audio.playSurfaceBreach();
@@ -1341,8 +1284,8 @@ export function OceanWorldCanvas({
           callbacksRef.current.onBreachEvent(buildTelemetrySnapshot());
         }
 
-        // Update pickups (bioluminescent light clusters)
-        for (let i = 0; i < pickupCount; i++) {
+        // Legacy ascent pickups are disabled in Wildlife dives.
+        for (let i = 0; i < pickupCount && sim.mode !== 'wildlife'; i++) {
           const p = pickupPositions[i];
           if (p.cooldown > 0) {
             p.cooldown -= dt;
@@ -1388,33 +1331,6 @@ export function OceanWorldCanvas({
           updraftMesh.setMatrixAt(i, _mat4);
         }
         updraftMesh.instanceMatrix.needsUpdate = true;
-
-        // Peaceful Ocean Companions & Bioluminescent Giants gliding alongside
-        for (let i = 0; i < stalkerCount; i++) {
-          const st = stalkers[i];
-          const distSq =
-            (playerWorldPos.x - st.x) ** 2 +
-            (playerWorldPos.y - st.y) ** 2 +
-            (playerWorldPos.z - st.z) ** 2;
-
-          if (distSq > 140 * 140) {
-            st.x = playerWorldPos.x + (Math.random() - 0.5) * 90;
-            st.y = Math.min(-18, playerWorldPos.y + (Math.random() - 0.4) * 50);
-            st.z = playerWorldPos.z + (Math.random() - 0.5) * 90;
-          }
-
-          st.lightMat.emissiveIntensity = 1.4 + Math.sin(elapsed * 2.1 + i) * 0.35;
-          st.phase += dt * 0.55;
-          st.x += Math.cos(st.phase) * 5.2 * dt;
-          st.z += Math.sin(st.phase) * 5.2 * dt;
-
-          st.group.position.set(st.x, st.y, st.z);
-          st.group.lookAt(
-            st.x - Math.sin(st.phase),
-            st.y,
-            st.z + Math.cos(st.phase),
-          );
-        }
 
         // Position & animate Hero Fish / Swimmer Rig
         fishRig.root.position.copy(playerWorldPos);
@@ -1519,16 +1435,23 @@ export function OceanWorldCanvas({
       const depth = showcaseMode ? -displayY : Math.max(0, sim.depthM);
       const aboveWater = camera.position.y > 0.1 && !renderer.xr.isPresenting;
       const waterDepth = renderer.xr.isPresenting ? depth : Math.max(0, -camera.position.y);
+      const viewCamera = renderer.xr.isPresenting ? renderer.xr.getCamera() : camera;
+      diveLamp.visible = !aboveWater && !showcaseMode && lampEnabled();
+      if (diveLamp.visible) {
+        viewCamera.getWorldPosition(diveLamp.position);
+        viewCamera.getWorldDirection(_vec3C);
+        diveLamp.target.position.copy(diveLamp.position).addScaledVector(_vec3C, 30);
+        diveLamp.intensity = 76;
+      }
       waterBackdrop.visible = !aboveWater;
       waterBackdrop.position.copy(renderer.xr.isPresenting ? playerCamRig.position : camera.position);
       waterBackdrop.material.uniforms.surfaceLight.value = Math.exp(-waterDepth / 65);
       jellyMesh.visible = !reefVisible;
       tentacleMesh.visible = !reefVisible;
-      pickupsMesh.visible = !reefVisible;
-      updraftMesh.visible = !reefVisible;
+      pickupsMesh.visible = !reefVisible && sim.mode !== 'wildlife';
+      updraftMesh.visible = sim.mode === 'escape' && !showcaseMode;
       jellyMat.emissiveIntensity = THREE.MathUtils.smoothstep(depth, 150, 700) * 0.38;
-      const deepFauna = !showcaseMode && depth >= 185;
-      for (const stalker of stalkers) stalker.group.visible = deepFauna;
+      updateResidents(showcaseMode || sim.mode === 'wildlife' ? 0 : depth, elapsed, playerWorldPos);
       const redLight = Math.exp(-depth / 23);
       const greenLight = Math.exp(-depth / 125);
       const blueLight = Math.exp(-depth / 230) * (1 - THREE.MathUtils.smoothstep(depth, 680, 1000));
@@ -1558,10 +1481,10 @@ export function OceanWorldCanvas({
         sunLight.color.setRGB(0.22 + redLight * 0.78, 0.53 + greenLight * 0.38, 0.91);
         sunLight.intensity = blueLight * (reefVisible ? 3.4 : 2.7);
         hemiLight.color.copy(reefVisible ? _reefLight : _openWaterLight);
-        hemiLight.intensity = 0.08 + blueLight * (reefVisible ? 1.55 : 1.1);
-        scene.environmentIntensity = 0.1 + blueLight * 0.78;
-        heroLight.intensity = 1.9 + midnight * 1.7;
-        heroRimLight.intensity = 1.5 + midnight * 0.65;
+        hemiLight.intensity = 0.016 + blueLight * (reefVisible ? 1.55 : 1.1);
+        scene.environmentIntensity = 0.014 + blueLight * 0.78;
+        heroLight.intensity = 1.9 * (1 - midnight * 0.82);
+        heroRimLight.intensity = 1.5 * (1 - midnight * 0.88);
       }
 
       const activeFocusX = currentPhase === 'loading' ? fishRig.root.position.x : playerWorldPos.x;
@@ -1775,7 +1698,7 @@ export function OceanWorldCanvas({
         renderer.render(scene, camera);
       }
 
-      if (isSoftwareGl) {
+      if (isSoftwareGl && !renderer.xr.isPresenting) {
         afterDraw(tick);
       }
     }
@@ -1814,6 +1737,8 @@ export function OceanWorldCanvas({
       seabedGeo.dispose();
       seabedMat.dispose();
       reef.dispose();
+      wildlife.dispose();
+      diveLamp.dispose();
       spireGeo.dispose();
       spireMat.dispose();
       jellyGeo.dispose();
@@ -1828,16 +1753,7 @@ export function OceanWorldCanvas({
       schoolMesh.dispose();
       schoolGeo.dispose();
       schoolMat.dispose();
-      stalkerBodyGeo.dispose();
-      stalkerDorsalGeo.dispose();
-      stalkerTailGeo.dispose();
-      stalkerPecGeo.dispose();
-      stalkerBodyMat.dispose();
-      stalkerFinMat.dispose();
-      stalkerEyeGeo.dispose();
-      for (const st of stalkers) {
-        st.lightMat.dispose();
-      }
+      releaseResidents();
       snowGeo.dispose();
       snowMat.dispose();
       bubbleGeo.dispose();
