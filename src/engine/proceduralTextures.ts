@@ -167,13 +167,13 @@ export function getSharedProceduralTextures(maxAnisotropy = 4): SharedProcedural
 
   // 4. Photorealistic tileable seabed sand & basalt rock PBR maps
   const seabedAlbedoMap = loadTileablePbrAlbedo(
-    '/src/assets/images/tex_seabed_sand_1797020240666.jpg',
+    new URL('../assets/images/tex_seabed_sand_1797020240666.jpg', import.meta.url).href,
     22,
     22,
     maxAnisotropy,
   );
   const basaltAlbedoMap = loadTileablePbrAlbedo(
-    '/src/assets/images/tex_basalt_rock_1797020240621.jpg',
+    new URL('../assets/images/tex_basalt_rock_1797020240621.jpg', import.meta.url).href,
     3,
     3,
     maxAnisotropy,
@@ -314,7 +314,32 @@ export function createSpeciesSkinTexture(
         ctx.fill();
       }
     }
-  } else if (speciesId === 'mako' || speciesId === 'greenland_shark') {
+  } else if (speciesId === 'mako') {
+    for (const side of [-1, 1]) {
+      ctx.save();
+      ctx.translate(side < 0 ? size : 0, 0);
+      ctx.scale(side, 1);
+      // Five swept gill openings between the eye and pectoral fin.
+      for (let gill = 0; gill < 5; gill++) {
+        const base = 129 + gill * 12;
+        const extent = 70 - gill * 5;
+        ctx.fillStyle = 'rgba(15, 27, 36, 0.7)';
+        ctx.beginPath();
+        ctx.moveTo(111, base);
+        ctx.quadraticCurveTo(129, base + 18, 111 + extent, base + 12);
+        ctx.quadraticCurveTo(130, base + 24, 111, base + 4);
+        ctx.fill();
+      }
+      // The mouth turns beneath the pointed rostrum.
+      ctx.strokeStyle = 'rgba(23, 37, 43, 0.72)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(256, 42);
+      ctx.bezierCurveTo(214, 42, 181, 54, 166, 87);
+      ctx.stroke();
+      ctx.restore();
+    }
+  } else if (speciesId === 'greenland_shark') {
     // 5 authentic vertical gill slits right behind the head (y = 148..198)
     ctx.strokeStyle = 'rgba(10, 16, 26, 0.62)';
     ctx.lineWidth = 3.2;
