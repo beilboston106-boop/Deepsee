@@ -1,4 +1,4 @@
-import { readGamepadSwim, readKeyboardSwim, readXrSwim, standardGamepad } from './controllerInput';
+import { isKeyboardSwimKey, readGamepadSwim, readKeyboardSwim, readXrSwim, standardGamepad } from './controllerInput';
 import { createWildlife } from './oceanWildlife';
 import type { WildlifeStatus } from '../world/wildlife';
 import { createInstancedFish, PELAGIC_FISH_MODEL } from './fishModels';
@@ -27,6 +27,7 @@ import {
   GameMode,
   GamePhase,
   getWaypointNav,
+  MAX_SWIM_STEP_SECONDS,
   PlayerSimState,
   stepPlayerSimulation,
 } from '../world/simulation';
@@ -83,7 +84,7 @@ export interface WorldEngineHandle {
   setTimeScale: (scale: number) => void;
   triggerSonarPing: () => void;
   triggerSwimStroke: () => void;
-  setVerticalInput: (direction: number) => void;
+  setSwimInput: (axis: 'forward' | 'ascend', direction: number) => void;
   interact: () => void;
   toggleLamp: () => void;
   toggleVR: () => Promise<boolean>;
@@ -829,7 +830,7 @@ export function OceanWorldCanvas({
     });
     const wildlife = createWildlife(scene, maxAniso, (message) => callbacksRef.current.onWildlifeEvent(message));
     wildlife.reset(sim, playerWorldPos);
-    let touchVertical = 0;
+    const touchSwim = { forward: 0, ascend: 0 };
     let heldActions = { stroke: false, interact: false, lamp: false };
     const toggleLamp = () => { lampOverride = !lampEnabled(); };
     let trauma = 0;
@@ -853,15 +854,22 @@ export function OceanWorldCanvas({
     const clearInputs = () => {
       keys.clear();
       pointerDown = false;
-      touchVertical = 0;
+      touchSwim.forward = 0;
+      touchSwim.ascend = 0;
+      yawDeltaQueue = 0;
+      pitchDeltaQueue = 0;
     };
 
     const unlockAudio = () => audio.unlock();
     const onKeyDown = (e: KeyboardEvent) => {
-      if (controlsBlockedRef.current || e.defaultPrevented || (e.target instanceof HTMLElement && e.target.closest('button, input, select, summary, dialog'))) return;
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'PageUp', 'PageDown'].includes(e.code)) {
-        if (phaseRef.current === 'playing') e.preventDefault();
+      if (phaseRef.current !== 'playing' || controlsBlockedRef.current || e.defaultPrevented || !isKeyboardSwimKey(e.code)) return;
+      if (e.altKey || e.metaKey || (e.ctrlKey && e.code !== 'ControlLeft')) return;
+      if (e.target instanceof HTMLElement) {
+        if (e.target.isContentEditable || e.target.closest('input, select, textarea, [role="textbox"], dialog')) return;
+        // Space still activates focused buttons, while the other swim keys work over the HUD.
+        if (e.code === 'Space' && e.target.closest('button, [role="button"], summary')) return;
       }
+      e.preventDefault();
       keys.add(e.code);
       audio.unlock();
     };
@@ -1035,7 +1043,7 @@ export function OceanWorldCanvas({
         audio.unlock();
         audio.playSwimStroke();
       },
-      setVerticalInput: (direction) => { touchVertical = direction; },
+      setSwimInput: (axis, direction) => { touchSwim[axis] = direction; },
       interact: () => wildlife.interact(playerWorldPos),
       toggleLamp,
       toggleVR: async () => {
@@ -1126,7 +1134,7 @@ export function OceanWorldCanvas({
       const now = performance.now();
       const rawDt = (now - lastTime) / 1000;
       lastTime = now;
-      const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+      const dt = Math.min(Math.max(rawDt, 0.001), 0.2);
 
       const currentPhase = phaseRef.current;
       if (pickerOpenRef.current && !renderer.xr.isPresenting) {
@@ -1272,9 +1280,9 @@ export function OceanWorldCanvas({
         const blocked = controlsBlockedRef.current;
         if (blocked) clearInputs();
         const keyboard = readKeyboardSwim(keys);
-        let forward = keyboard.forward;
+        let forward = keyboard.forward + touchSwim.forward;
         let strafe = keyboard.turn;
-        let ascend = keyboard.ascend + touchVertical;
+        let ascend = keyboard.ascend + touchSwim.ascend;
         let boost = keyboard.burst;
         let yawDelta = yawDeltaQueue;
         let pitchDelta = pitchDeltaQueue;
@@ -1344,29 +1352,29 @@ export function OceanWorldCanvas({
         useWhaleSite = whaleView;
         seabedMesh.position.x = Math.round(playerWorldPos.x / 260) * 260;
         seabedMesh.position.z = Math.round(playerWorldPos.z / 260) * 260;
-        const stepOut = stepPlayerSimulation(
-          sim,
-          { forward, strafe, ascend, boost, yawDelta, pitchDelta, swimStrokeBoost: swimStrokeImpulse },
-          dt,
-          updraftLift,
-          (x, y, z, floorDepth) => {
+        // Preserve elapsed swim time when the renderer draws fewer frames per second.
+        const substeps = Math.ceil(dt / MAX_SWIM_STEP_SECONDS);
+        const input = { forward, strafe, ascend, boost, yawDelta: yawDelta / substeps, pitchDelta: pitchDelta / substeps, swimStrokeBoost: swimStrokeImpulse };
+        const hullScale = fishRig.root.scale.x;
+        const radius = hullScale * (sim.species.id === 'humpback' ? 1.29 : sim.species.id === 'diver' ? 0.29 : 0.48);
+        const halfBody = Math.max(radius, -fishRig.fpvLocalOffset.z * hullScale - radius);
+        let justBreached = false;
+        for (let i = 0; i < substeps; i++) {
+          const step = stepPlayerSimulation(sim, input, dt / substeps, updraftLift, (x, y, z, floorDepth) => {
             collisionFloorY = -floorDepth;
-            const scale = fishRig.root.scale.x;
-            const radius = scale * (sim.species.id === 'humpback' ? 1.29 : sim.species.id === 'diver' ? 0.29 : 0.48);
-            const halfBody = Math.max(radius, -fishRig.fpvLocalOffset.z * scale - radius);
             bodyAxis.set(0, 0, -halfBody).applyEuler(_eulerA.set(sim.pitchRad, -sim.headingRad, sim.rollRad, 'YXZ'));
             return swimCollision.move(playerWorldPos, desiredDelta.set(x, y, z), radius, resolvedDelta, bodyAxis);
-          },
-        );
-
-        playerWorldPos.x += stepOut.localDeltaX;
-        playerWorldPos.z += stepOut.localDeltaZ;
-        playerWorldPos.y = -sim.depthM;
+          });
+          playerWorldPos.x += step.localDeltaX;
+          playerWorldPos.z += step.localDeltaZ;
+          playerWorldPos.y = -sim.depthM;
+          justBreached ||= step.justBreached;
+        }
         const habitatBottom = reefVisible ? reefBedHeight(playerWorldPos.x, playerWorldPos.z)
           : openBedY(playerWorldPos.x, playerWorldPos.z);
         if (!blocked) wildlife.update(sim, playerWorldPos, dt, habitatBottom);
 
-        if (stepOut.justBreached) {
+        if (justBreached) {
           audio.playSurfaceBreach();
           trauma = Math.min(1, trauma + 0.25);
           callbacksRef.current.onBreachEvent(buildTelemetrySnapshot());

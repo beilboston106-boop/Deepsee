@@ -1,4 +1,5 @@
-import { ArrowDown, ArrowUp, Flashlight } from 'lucide-react';
+import { ArrowDown, ArrowUp, Flashlight, Waves } from 'lucide-react';
+import { useEffect } from 'react';
 import type { WorldEngineHandle, HudTelemetry } from '../engine/OceanWorldCanvas';
 import { FOOD_LABELS } from '../world/wildlife';
 
@@ -8,12 +9,21 @@ interface DiveControlsProps {
 }
 
 export function DiveControls({ telemetry, engine }: DiveControlsProps) {
+  useEffect(() => {
+    const world = engine.current;
+    return () => {
+      world?.setSwimInput('forward', 0);
+      world?.setSwimInput('ascend', 0);
+    };
+  }, [engine]);
+
   const life = telemetry.wildlife;
   const verticalLabel = telemetry.verticalSpeedMps > 0.3 ? 'Rising' : telemetry.verticalSpeedMps < -0.3 ? 'Descending' : '';
   const directions = [
-    { label: 'Rise', key: 'W', arrow: '↑', shortcut: 'ArrowUp', edge: 'RB', value: 1, Icon: ArrowUp },
-    { label: 'Dive', key: 'S', arrow: '↓', shortcut: 'ArrowDown', edge: 'LB', value: -1, Icon: ArrowDown },
-  ];
+    { label: 'Swim', keys: 'Z', shortcuts: 'Z', axis: 'forward', value: 1, Icon: Waves },
+    { label: 'Rise', keys: 'W / ↑ / RB', shortcuts: 'W ArrowUp', axis: 'ascend', value: 1, Icon: ArrowUp },
+    { label: 'Dive', keys: 'S / ↓ / LB', shortcuts: 'S ArrowDown', axis: 'ascend', value: -1, Icon: ArrowDown },
+  ] as const;
   return (
     <>
       {life && (
@@ -36,30 +46,32 @@ export function DiveControls({ telemetry, engine }: DiveControlsProps) {
       )}
       <div className="dive-controls">
         {verticalLabel && <span className="dive-direction-status" aria-hidden="true">{verticalLabel}</span>}
-        {directions.map(({ label, key, arrow, shortcut, edge, value, Icon }) => (
+        {directions.map(({ label, keys, shortcuts, axis, value, Icon }) => (
           <button
             key={label}
             type="button"
             className="dive-button"
             aria-label={`Hold to ${label.toLowerCase()}`}
-            aria-keyshortcuts={`${key} ${shortcut}`}
+            aria-keyshortcuts={shortcuts}
             onPointerDown={(event) => {
               if (event.button !== 0) return;
               event.currentTarget.setPointerCapture(event.pointerId);
-              engine.current?.setVerticalInput(value);
+              engine.current?.setSwimInput(axis, value);
             }}
-            onPointerUp={() => engine.current?.setVerticalInput(0)}
-            onPointerCancel={() => engine.current?.setVerticalInput(0)}
-            onLostPointerCapture={() => engine.current?.setVerticalInput(0)}
+            onPointerUp={() => engine.current?.setSwimInput(axis, 0)}
+            onPointerCancel={() => engine.current?.setSwimInput(axis, 0)}
+            onLostPointerCapture={() => engine.current?.setSwimInput(axis, 0)}
             onKeyDown={(event) => {
               if (event.key !== ' ' && event.key !== 'Enter') return;
               event.preventDefault();
-              engine.current?.setVerticalInput(value);
+              engine.current?.setSwimInput(axis, value);
             }}
-            onKeyUp={() => engine.current?.setVerticalInput(0)}
-            onBlur={() => engine.current?.setVerticalInput(0)}
+            onKeyUp={(event) => {
+              if (event.key === ' ' || event.key === 'Enter') engine.current?.setSwimInput(axis, 0);
+            }}
+            onBlur={() => engine.current?.setSwimInput(axis, 0)}
           >
-            <Icon size={17} /> {label} <kbd>{key} / {arrow} / {edge}</kbd>
+            <Icon size={17} /> {label} <kbd>{keys}</kbd>
           </button>
         ))}
         <button

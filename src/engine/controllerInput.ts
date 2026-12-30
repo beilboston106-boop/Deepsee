@@ -4,15 +4,27 @@ export interface PadSnapshot {
 }
 
 const DEADZONE = 0.19;
+const FORWARD = ['KeyZ'];
+const REVERSE = ['KeyX'];
+const TURN_RIGHT = ['KeyD', 'ArrowRight'];
+const TURN_LEFT = ['KeyA', 'ArrowLeft'];
+const RISE = ['KeyW', 'ArrowUp', 'Space', 'PageUp'];
+const DIVE = ['KeyS', 'ArrowDown', 'KeyC', 'ControlLeft', 'KeyQ', 'PageDown'];
+const BURST = ['ShiftLeft', 'ShiftRight'];
+const SWIM_KEYS = new Set([...FORWARD, ...REVERSE, ...TURN_RIGHT, ...TURN_LEFT, ...RISE, ...DIVE, ...BURST]);
+
+export function isKeyboardSwimKey(code: string) {
+  return SWIM_KEYS.has(code);
+}
 
 export function readKeyboardSwim(keys: ReadonlySet<string>) {
   const axis = (positive: string[], negative: string[]) =>
     Number(positive.some((key) => keys.has(key))) - Number(negative.some((key) => keys.has(key)));
   return {
-    forward: axis(['KeyZ'], ['KeyX']),
-    turn: axis(['KeyD', 'ArrowRight'], ['KeyA', 'ArrowLeft']),
-    ascend: axis(['KeyW', 'ArrowUp', 'Space', 'PageUp'], ['KeyS', 'ArrowDown', 'KeyC', 'ControlLeft', 'KeyQ', 'PageDown']),
-    burst: keys.has('ShiftLeft') || keys.has('ShiftRight'),
+    forward: axis(FORWARD, REVERSE),
+    turn: axis(TURN_RIGHT, TURN_LEFT),
+    ascend: axis(RISE, DIVE),
+    burst: BURST.some((key) => keys.has(key)),
   };
 }
 

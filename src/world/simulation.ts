@@ -4,6 +4,7 @@ import { getOceanInfo, haversineDistanceKm, initialBearingDeg, stepLatLon } from
 export type GameMode = 'escape' | 'voyage' | 'wildlife';
 export type GamePhase = 'title' | 'loading' | 'playing' | 'paused' | 'gameover';
 export type CameraMode = 'third' | 'first';
+export const MAX_SWIM_STEP_SECONDS = 0.05;
 
 export interface SimInput {
   forward: number; // -1..1
@@ -104,7 +105,7 @@ export function stepPlayerSimulation(
   justBreached: boolean;
   justCrushed: boolean;
 } {
-  const dt = Math.min(Math.max(rawDt, 0), 0.05);
+  const dt = Math.min(Math.max(rawDt, 0), MAX_SWIM_STEP_SECONDS);
   state.elapsedRunSec += dt;
 
   const sp = state.species;
