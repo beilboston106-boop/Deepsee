@@ -5,6 +5,11 @@ interface ExplorerNote {
 }
 
 export const EXPLORER_NOTES: Record<string, ExplorerNote> = {
+  humpback: {
+    habitat: 'Migrates between cold feeding grounds and warm breeding waters, including Hawaiʻi.',
+    trait: 'Long flippers help it turn. Baleen plates strain krill and small fish from the water.',
+    source: 'https://www.fisheries.noaa.gov/species/humpback-whale',
+  },
   diver: {
     habitat: 'Coastal reefs, kelp forests, and open water within human breath-hold limits.',
     trait: 'A freediver descends on one breath and uses fins to move efficiently through the water.',

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import type { MarineSpecies } from '../world/species';
+import { underwaterCaustic } from './oceanShaders';
 
 export type SwimStyle = 'lateral' | 'vertical' | 'wing' | 'ribbon' | 'scull';
 
@@ -46,6 +47,7 @@ export interface FishModel {
 interface SwimUniforms {
   phase: { value: number };
   strength: { value: number };
+  time: { value: number };
 }
 
 const assets = import.meta.glob<string>('../assets/fish/*.glb', { eager: true, query: '?url', import: 'default' });
@@ -144,12 +146,14 @@ export function makeFishMaterial(
   material.onBeforeCompile = (shader) => {
     shader.uniforms.fishPhase = animation.phase;
     shader.uniforms.fishStrength = animation.strength;
+    shader.uniforms.fishTime = animation.time;
     shader.uniforms.fishExtent = { value: extent };
     shader.vertexShader = `
       uniform vec3 fishExtent;
       uniform float fishPhase;
       uniform float fishStrength;
       varying vec3 skinSample;
+      varying vec3 fishWorld;
 
       float phaseForFish() {
         #ifdef USE_INSTANCING
@@ -200,9 +204,16 @@ export function makeFishMaterial(
       '#include <beginnormal_vertex>\nobjectNormal = swimNormal(position, objectNormal);',
     ).replace(
       '#include <begin_vertex>',
-      '#include <begin_vertex>\nskinSample = position;\ntransformed = swimPosition(transformed);',
+      `#include <begin_vertex>
+       skinSample = position;
+       transformed = swimPosition(transformed);
+       vec4 fishPoint = vec4(transformed, 1.0);
+       #ifdef USE_INSTANCING
+         fishPoint = instanceMatrix * fishPoint;
+       #endif
+       fishWorld = (modelMatrix * fishPoint).xyz;`,
     );
-    shader.fragmentShader = 'varying vec3 skinSample;\n' + shader.fragmentShader.replace(
+    shader.fragmentShader = `varying vec3 skinSample; varying vec3 fishWorld; uniform float fishTime;\n${underwaterCaustic}` + shader.fragmentShader.replace(
       '#include <roughnessmap_fragment>',
       `#include <roughnessmap_fragment>
        float flank = smoothstep(0.0, 0.12, abs(skinSample.x));
@@ -211,7 +222,11 @@ export function makeFishMaterial(
        float detail = sin(grain.z + sin(grain.y * 1.4)) * cos(grain.y + grain.x * 0.56);
        float textureFade = 1.0 - smoothstep(0.7, 3.2, filterWidth);
        roughnessFactor = clamp(roughnessFactor + detail * textureFade * 0.067 - flank * 0.075, 0.23, 0.94);`,
-    );
+    ).replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+      float fishDepth = max(0.0, -fishWorld.y);
+      float waterLight = underwaterCaustic(fishWorld, fishTime, 9.0) * exp(-fishDepth * 0.13) * smoothstep(0.2, 2.0, fishDepth);
+      totalEmissiveRadiance += diffuseColor.rgb * vec3(0.18, 0.28, 0.44) * waterLight;
+    `);
   };
   return material;
 }
@@ -223,16 +238,17 @@ export function createInstancedFish(
   strength: number,
   receiveShadow = false,
 ) {
-  const swimming = { phase: { value: 0 }, strength: { value: strength } };
+  const swimming = { phase: { value: 0 }, strength: { value: strength }, time: { value: 0 } };
   const meshes: THREE.InstancedMesh[] = [];
   let disposed = false;
   let started = false;
   let visible = false;
 
   return {
-    update(active: boolean, phase: number) {
+    update(active: boolean, phase: number, elapsed = 0) {
       visible = active;
       swimming.phase.value = phase;
+      swimming.time.value = elapsed;
       fallback.visible = active && meshes.length === 0;
       meshes.forEach((mesh) => { mesh.visible = active; });
       if (!active || started) return;
@@ -272,7 +288,7 @@ export function createDetailedFish(species: MarineSpecies, dimensions: THREE.Vec
   group.name = species.name + ' textured model';
   group.position.copy(center);
   const materials: THREE.Material[] = [];
-  const motion = { phase: { value: 0 }, strength: { value: 0 } };
+  const motion = { phase: { value: 0 }, strength: { value: 0 }, time: { value: 0 } };
   const scale = Math.max(dimensions.x, dimensions.y, dimensions.z);
   group.scale.setScalar(scale);
   let disposed = false;
@@ -301,6 +317,7 @@ export function createDetailedFish(species: MarineSpecies, dimensions: THREE.Vec
       lastElapsed = elapsed;
       swimPhase = (swimPhase + dt * frequency * Math.PI * 0.65) % (Math.PI * 2);
       motion.phase.value = swimPhase;
+      motion.time.value = elapsed;
       const base = species.tailMotion === 'wing' ? 0.18 : species.tailMotion === 'ribbon' ? 0.064 : 0.078;
       motion.strength.value = base * (0.59 + speed * 0.48);
     },

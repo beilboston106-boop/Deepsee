@@ -2,9 +2,15 @@ import * as THREE from 'three';
 import { createDetailedFish } from './fishModels';
 import { MarineSpecies } from '../world/species';
 import { createSpeciesSkinTexture, getSharedProceduralTextures } from './proceduralTextures';
+import { createHumpbackWhale } from './humpbackWhale';
 
-export interface FishRig {
+interface FishRigBase {
   root: THREE.Group;
+  fpvLocalOffset: THREE.Vector3;
+  dispose: () => void;
+}
+
+interface ProceduralFishRig extends FishRigBase {
   bodyGroup: THREE.Group;
   headGroup: THREE.Group;
   tailPivot: THREE.Group;
@@ -13,10 +19,10 @@ export interface FishRig {
   dorsalFin: THREE.Mesh;
   lurePivot?: THREE.Group;
   lureLight?: THREE.PointLight;
-  fpvLocalOffset: THREE.Vector3;
   detailed?: ReturnType<typeof createDetailedFish>;
-  dispose: () => void;
 }
+
+export type FishRig = ProceduralFishRig | (FishRigBase & { swim: (time: number, effort: number) => void });
 
 function createSculptedFin(
   points: Array<[number, number]>,
@@ -167,6 +173,10 @@ export function buildProceduralFish(
   species: MarineSpecies,
   maxAnisotropy = 4,
 ): FishRig {
+  if (species.id === 'humpback') {
+    const whale = createHumpbackWhale();
+    return { root: whale.root, fpvLocalOffset: new THREE.Vector3(0, 0.43, -6.28), swim: whale.update, dispose: whale.dispose };
+  }
   const textures = getSharedProceduralTextures(maxAnisotropy);
   if (species.id === 'diver') {
     const disposableGeos: THREE.BufferGeometry[] = [];
@@ -872,6 +882,10 @@ export function animateFishRig(
   isBoosting: boolean,
 ): void {
   const speedNorm = Math.min(1.5, speedMps / Math.max(1, species.cruiseSpeedKmh / 3.6));
+  if ('swim' in rig) {
+    rig.swim(elapsed, speedNorm);
+    return;
+  }
   const freq = species.tailFrequencyBase * (0.65 + speedNorm * 1.15) * (isBoosting ? 1.35 : 1);
   const phase = elapsed * freq * Math.PI * 0.65;
   const amp = 0.24 + Math.min(0.32, speedNorm * 0.22);

@@ -6,6 +6,7 @@ import { useEffect, useRef } from 'react';
 import { createSunlitReef, reefBedHeight } from './sunlitReef';
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
+import { Reflector } from 'three/addons/objects/Reflector.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
@@ -17,6 +18,7 @@ import {
   haversineDistanceKm,
   OCEAN_LANDMARKS,
   isSunlitReefSite,
+  isHumpbackSite,
 } from '../world/earthOcean';
 import { kmhToKnots, MarineSpecies, SPECIES_BY_ID } from '../world/species';
 import {
@@ -37,6 +39,7 @@ import {
 import { getSharedProceduralTextures } from './proceduralTextures';
 import { OceanAudioEngine } from './oceanAudio';
 import { contactSeafloor, SwimCollision, SwimObstacles } from '../world/swimCollision';
+import { createHumpbackEncounter } from './humpbackEncounter';
 
 export interface HudTelemetry {
   speciesId: string;
@@ -115,6 +118,8 @@ const _colorA = new THREE.Color();
 const _colorB = new THREE.Color();
 const _colorShallow = new THREE.Color('#236e7d');
 const _colorReef = new THREE.Color('#155f97');
+const _whaleWater = new THREE.Color('#073078');
+const _whaleLight = new THREE.Color('#88b8ff');
 const _reefLight = new THREE.Color('#d7f2fc');
 const _openWaterLight = new THREE.Color('#5eead4');
 const _colorTwilight = new THREE.Color('#0d253c');
@@ -358,7 +363,7 @@ export function OceanWorldCanvas({
       new THREE.ShaderMaterial({
         side: THREE.BackSide,
         depthWrite: false,
-        uniforms: { waterColor: { value: _colorA }, surfaceLight: { value: 0 } },
+        uniforms: { waterColor: { value: _colorA }, surfaceLight: { value: 0 }, pelagic: { value: 0 } },
         vertexShader: `
           varying vec3 ray;
           void main() {
@@ -369,12 +374,17 @@ export function OceanWorldCanvas({
         fragmentShader: `
           uniform vec3 waterColor;
           uniform float surfaceLight;
+          uniform float pelagic;
           varying vec3 ray;
           void main() {
-            float direction = normalize(ray).y;
+            vec3 view = normalize(ray);
+            float direction = view.y;
             float glow = pow(max(0.0, direction), 2.6) * surfaceLight;
             vec3 water = waterColor * (1.0 - max(0.0, -direction) * 0.48);
-            gl_FragColor = vec4(water + vec3(0.038, 0.145, 0.18) * glow, 1.0);
+            float sunBloom = pow(max(0.0, dot(view, normalize(vec3(0.37, 0.81, -0.45)))), 11.0);
+            water += mix(vec3(0.038, 0.145, 0.18), vec3(0.010, 0.054, 0.20), pelagic) * glow;
+            water += vec3(0.012, 0.050, 0.14) * sunBloom * surfaceLight * pelagic;
+            gl_FragColor = vec4(water, 1.0);
             #include <tonemapping_fragment>
             #include <colorspace_fragment>
           }
@@ -392,6 +402,27 @@ export function OceanWorldCanvas({
     const surfaceMesh = new THREE.Mesh(surfaceGeo, surfaceMat);
     surfaceMesh.position.y = 0;
     scene.add(surfaceMesh);
+    // The underside samples a separate reflected view. The helper itself stays outside the scene.
+    const reflectionGeometry = new THREE.PlaneGeometry(1, 1);
+    const reflection = new Reflector(reflectionGeometry, {
+      textureWidth: isSoftwareGl ? 448 : 896,
+      textureHeight: isSoftwareGl ? 256 : 504,
+      multisample: 0,
+      clipBias: 0.002,
+    });
+    reflection.rotation.x = Math.PI / 2;
+    reflection.updateMatrixWorld();
+    const reflectionMaterial = reflection.material as THREE.ShaderMaterial;
+    surfaceMat.uniforms.uReflection.value = reflection.getRenderTarget().texture;
+    surfaceMat.uniforms.uReflectionMatrix.value = reflectionMaterial.uniforms.textureMatrix.value;
+    surfaceMesh.onBeforeRender = (currentRenderer, currentScene, view, _geometry, _material, group) => {
+      if (!surfaceMat.uniforms.uHasReflection.value) return;
+      surfaceMesh.visible = false;
+      reflection.onBeforeRender(currentRenderer, currentScene, view, reflectionGeometry, reflectionMaterial, group);
+      surfaceMesh.visible = true;
+    };
+    const humpbacks = createHumpbackEncounter();
+    scene.add(humpbacks.group);
 
     // Volumetric Sun God-Rays descending from Y = 0
     const godRayMat = createGodRayMaterial();
@@ -783,6 +814,7 @@ export function OceanWorldCanvas({
     const resolvedDelta = new THREE.Vector3();
     const bodyAxis = new THREE.Vector3();
     let useReefCollisions = false;
+    let useWhaleSite = false;
     let collisionFloorY = 0;
     const openBedY = (x: number, z: number) => collisionFloorY + seabedRelief(x - seabedMesh.position.x, z - seabedMesh.position.z);
     const swimCollision = new SwimCollision((point, radius, correction) => {
@@ -790,7 +822,8 @@ export function OceanWorldCanvas({
       if (useReefCollisions) {
         reef.obstacles.contact(point, radius, correction);
       } else {
-        if (Math.abs(collisionFloorY - basaltFloorY) < 12) basaltObstacles.contact(point, radius, correction);
+        if (useWhaleSite) humpbacks.obstacles.contact(point, radius, correction);
+        else if (Math.abs(collisionFloorY - basaltFloorY) < 12) basaltObstacles.contact(point, radius, correction);
         if (point.y < -200) canyonObstacles.contact(point, radius, correction);
       }
     });
@@ -802,6 +835,9 @@ export function OceanWorldCanvas({
     let trauma = 0;
     let timeSinceHudEmit = 0;
     let elapsed = 0;
+    let whaleTime = 0;
+    const whaleViewPitch = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.23);
+    const firstPersonAim = new THREE.Quaternion();
     let introElapsed = 0;
     let prevPhase: GamePhase = phaseRef.current;
     let swimStrokeImpulse = 0;
@@ -931,6 +967,7 @@ export function OceanWorldCanvas({
         };
         lampOverride = undefined;
         playerWorldPos.set(0, -depthM, 0);
+        whaleTime = 0;
         resetRockField(lat, lon, depthM);
         wildlife.reset(sim, playerWorldPos);
         // Reset pickups and updrafts around new depth
@@ -979,6 +1016,8 @@ export function OceanWorldCanvas({
         sim.hasBreached = true;
         sim.outcome = 'none';
         playerWorldPos.set(0, -depthM, 0);
+        whaleTime = 0;
+        clearInputs();
         resetRockField(lat, lon, depthM);
         wildlife.reset(sim, playerWorldPos);
         callbacksRef.current.onTelemetry(buildTelemetrySnapshot());
@@ -1102,33 +1141,25 @@ export function OceanWorldCanvas({
       prevPhase = currentPhase;
 
       const showcaseMode = currentPhase === 'title' || currentPhase === 'loading';
+      const title = currentPhase === 'title';
+      const whaleView = title || isHumpbackSite(sim.lat, sim.lon);
+      const whalesVisible = title || (whaleView && !showcaseMode && playerWorldPos.y > -76);
       const reefSite = isSunlitReefSite(sim.lat, sim.lon);
-      const reefVisible = reefSite && Math.hypot(playerWorldPos.x, playerWorldPos.z) < 147;
-      const displayY = currentPhase === 'title' ? (reefVisible ? -7.8 : -28)
+      const reefVisible = !whaleView && reefSite && Math.hypot(playerWorldPos.x, playerWorldPos.z) < 147;
+      const displayY = title ? -3.5
         : currentPhase === 'loading' ? (reefVisible ? -8 : -22)
         : playerWorldPos.y;
+      if (whaleView && (title || currentPhase === 'playing')) whaleTime += dt;
+      humpbacks.update(whaleTime, title, whalesVisible);
 
-      if (currentPhase === 'title') {
-        fishRig.root.visible = true;
+      if (title) {
+        fishRig.root.visible = false;
         elapsed += dt;
-        // Hero 3/4 side-profile showcase in sunlit-twilight reef shelf (title configurator sits on left)
-        animateFishRig(fishRig, sim.species, elapsed, 4.5, false);
-        fishRig.root.position.set(playerWorldPos.x, displayY, playerWorldPos.z);
-        fishRig.root.rotation.set(0.05, -Math.PI * 0.36 + Math.sin(elapsed * 0.35) * 0.14, 0.04);
-
-        const viewDist = 7.4 + Math.min(3.0, sim.species.lengthM * 0.28);
-        camPos.set(
-          playerWorldPos.x + 2.0 + Math.sin(elapsed * 0.3) * 0.65,
-          displayY + 2.1 + Math.sin(elapsed * 0.5) * 0.28,
-          playerWorldPos.z + viewDist,
-        );
+        camPos.set(-5.0 + Math.sin(elapsed * 0.31) * 0.6, -7.45 + Math.sin(elapsed * 0.29) * 0.24, -0.9);
         camera.position.copy(camPos);
-        if (reefVisible) {
-          camera.position.set(1.3 + Math.sin(elapsed * 0.32) * 0.7, -6.7, 7.7);
-          camera.lookAt(-1.8, -12.7, -18);
-        } else {
-          camera.lookAt(playerWorldPos.x - 1.75, displayY - 0.45, playerWorldPos.z);
-        }
+        camera.lookAt(-3.6, -2.60, -16.0);
+        camera.fov = 52;
+        camera.updateProjectionMatrix();
 
         for (let i = 0; i < pickupCount; i++) {
           const p = pickupPositions[i];
@@ -1310,6 +1341,7 @@ export function OceanWorldCanvas({
         }
 
         useReefCollisions = reefVisible;
+        useWhaleSite = whaleView;
         seabedMesh.position.x = Math.round(playerWorldPos.x / 260) * 260;
         seabedMesh.position.z = Math.round(playerWorldPos.z / 260) * 260;
         const stepOut = stepPlayerSimulation(
@@ -1320,7 +1352,7 @@ export function OceanWorldCanvas({
           (x, y, z, floorDepth) => {
             collisionFloorY = -floorDepth;
             const scale = fishRig.root.scale.x;
-            const radius = scale * (sim.species.id === 'diver' ? 0.29 : 0.48);
+            const radius = scale * (sim.species.id === 'humpback' ? 1.29 : sim.species.id === 'diver' ? 0.29 : 0.48);
             const halfBody = Math.max(radius, -fishRig.fpvLocalOffset.z * scale - radius);
             bodyAxis.set(0, 0, -halfBody).applyEuler(_eulerA.set(sim.pitchRad, -sim.headingRad, sim.rollRad, 'YXZ'));
             return swimCollision.move(playerWorldPos, desiredDelta.set(x, y, z), radius, resolvedDelta, bodyAxis);
@@ -1418,7 +1450,7 @@ export function OceanWorldCanvas({
           _eulerA.set(0, -sim.headingRad, 0, 'YXZ');
           playerCamRig.quaternion.setFromEuler(_eulerA);
         } else {
-          fishRig.root.visible = cameraModeRef.current !== 'first' || !reefVisible;
+          fishRig.root.visible = cameraModeRef.current !== 'first' || (!reefVisible && !whaleView && sim.species.id !== 'humpback');
           playerCamRig.position.set(0, 0, 0);
           playerCamRig.quaternion.identity();
 
@@ -1443,13 +1475,18 @@ export function OceanWorldCanvas({
               camera.position.copy(camPos);
             }
             const fpvSlerp = justEnteredPlay ? 1 : 1 - Math.exp(-18 * dt);
-            camera.quaternion.slerp(fishRig.root.quaternion, fpvSlerp);
+            firstPersonAim.copy(fishRig.root.quaternion);
+            if (whaleView && sim.species.id === 'diver' && sim.depthM < 18) {
+              firstPersonAim.slerp(_quatA.copy(firstPersonAim).multiply(whaleViewPitch),
+                1 - THREE.MathUtils.smoothstep(sim.depthM, 9, 18));
+            }
+            camera.quaternion.slerp(firstPersonAim, fpvSlerp);
 
             const targetFov = sim.boostActive ? 80 : 70 + Math.min(6, sim.speedMps * 0.2);
             camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-6 * dt));
             camera.updateProjectionMatrix();
           } else {
-            const baseCamDist = 4.6 + Math.min(2.5, sim.species.lengthM * 0.22);
+            const baseCamDist = sim.species.id === 'humpback' ? 12.4 : 4.6 + Math.min(2.5, sim.species.lengthM * 0.22);
             _vec3A.set(baseCamDist * 0.24, 1.55, baseCamDist).applyQuaternion(fishRig.root.quaternion).add(playerWorldPos);
             const dampK = justEnteredPlay ? 1 : 1 - Math.exp(-12 * dt);
             camPos.lerp(_vec3A, dampK);
@@ -1504,9 +1541,10 @@ export function OceanWorldCanvas({
       waterBackdrop.visible = !aboveWater;
       waterBackdrop.position.copy(renderer.xr.isPresenting ? playerCamRig.position : camera.position);
       waterBackdrop.material.uniforms.surfaceLight.value = Math.exp(-waterDepth / 65);
-      jellyMesh.visible = !reefVisible;
-      tentacleMesh.visible = !reefVisible;
-      pickupsMesh.visible = !reefVisible && sim.mode !== 'wildlife';
+      waterBackdrop.material.uniforms.pelagic.value = whaleView ? 1 : 0;
+      jellyMesh.visible = !reefVisible && !whalesVisible;
+      tentacleMesh.visible = !reefVisible && !whalesVisible;
+      pickupsMesh.visible = !reefVisible && !whalesVisible && sim.mode !== 'wildlife';
       updraftMesh.visible = sim.mode === 'escape' && !showcaseMode;
       jellyMat.emissiveIntensity = THREE.MathUtils.smoothstep(depth, 150, 700) * 0.38;
       updateResidents(showcaseMode || sim.mode === 'wildlife' ? 0 : depth, elapsed, playerWorldPos);
@@ -1530,16 +1568,16 @@ export function OceanWorldCanvas({
         sky.visible = false;
         const twilight = 1 - Math.exp(-waterDepth / 105);
         const midnight = THREE.MathUtils.smoothstep(waterDepth, 215, 1050);
-        _colorA.copy(reefVisible ? _colorReef : _colorShallow).lerp(_colorTwilight, twilight).lerp(_colorAbyss, midnight);
+        _colorA.copy(reefVisible ? _colorReef : whaleView ? _whaleWater : _colorShallow).lerp(_colorTwilight, twilight).lerp(_colorAbyss, midnight);
         scene.background = _colorA;
         (scene.fog as THREE.FogExp2).color.copy(_colorA);
-        (scene.fog as THREE.FogExp2).density = (reefVisible ? 0.016 : 0.009) + midnight * 0.004;
+        (scene.fog as THREE.FogExp2).density = (reefVisible ? 0.016 : whaleView ? 0.014 : 0.009) + midnight * 0.004;
 
         // Approximate wavelength-dependent attenuation, with local fill for visibility below the photic zone.
         sunLight.color.setRGB(0.22 + redLight * 0.78, 0.53 + greenLight * 0.38, 0.91);
         sunLight.intensity = blueLight * (reefVisible ? 3.4 : 2.7);
-        hemiLight.color.copy(reefVisible ? _reefLight : _openWaterLight);
-        hemiLight.intensity = 0.016 + blueLight * (reefVisible ? 1.55 : 1.1);
+        hemiLight.color.copy(reefVisible ? _reefLight : whaleView ? _whaleLight : _openWaterLight);
+        hemiLight.intensity = 0.016 + blueLight * (reefVisible ? 1.55 : whaleView ? 0.82 : 1.1);
         scene.environmentIntensity = 0.014 + blueLight * 0.78;
         heroLight.intensity = 1.9 * (1 - midnight * 0.82);
         heroRimLight.intensity = 1.5 * (1 - midnight * 0.88);
@@ -1553,17 +1591,16 @@ export function OceanWorldCanvas({
       // Keep sun, surface, god-rays, and seabed centered under focus XZ
       surfaceMesh.position.set(activeFocusX, 0, activeFocusZ);
       surfaceMat.uniforms.uTime.value = elapsed;
-      surfaceMat.uniforms.uCameraPos.value.copy(camera.position);
       surfaceMat.uniforms.uWaterColor.value.copy(_colorA);
       surfaceMesh.visible = aboveWater || waterDepth < 245;
 
       godRayGroup.position.set(activeFocusX, 0, activeFocusZ);
       godRayMat.uniforms.uTime.value = elapsed;
-      godRayMat.uniforms.uIntensity.value = Math.exp(-waterDepth / 33) * 0.62;
+      godRayMat.uniforms.uIntensity.value = Math.exp(-waterDepth / 33) * (whaleView ? 0.25 : 0.62);
       godRayGroup.visible = waterDepth < 145;
 
       const info = getOceanInfo(sim.lat, sim.lon, sim.depthM);
-      const floorY = showcaseMode ? -41 : collisionFloorY;
+      const floorY = showcaseMode ? (whaleView ? -83 : -41) : collisionFloorY;
       if (vignettePass) vignettePass.enabled = !reefVisible;
       reef.update(elapsed, reefVisible);
       seabedMesh.visible = !reefVisible;
@@ -1608,13 +1645,13 @@ export function OceanWorldCanvas({
       jellyMesh.instanceMatrix.needsUpdate = true;
       tentacleMesh.instanceMatrix.needsUpdate = true;
 
-      spires.visible = !showcaseMode && !reefVisible && Math.abs(displayY - basaltFloorY) < 190
+      spires.visible = !showcaseMode && !reefVisible && !whaleView && Math.abs(displayY - basaltFloorY) < 190
         && Math.abs(floorY - basaltFloorY) < 12;
       canyonMesh.visible = !showcaseMode && !reefVisible && depth > 200;
 
       // Ambient pelagic fish school (swims dynamically in formation during FIFA intro!)
-      const schoolVisible = depth < 500 && !reefVisible;
-      pelagicSchool.update(schoolVisible, elapsed * 7.8);
+      const schoolVisible = depth < 500 && !reefVisible && !whalesVisible;
+      pelagicSchool.update(schoolVisible, elapsed * 7.8, elapsed);
       if (schoolVisible) {
         for (let i = 0; i < schoolCount; i++) {
           if (currentPhase === 'loading') {
@@ -1715,6 +1752,7 @@ export function OceanWorldCanvas({
         }
       }
 
+      surfaceMat.uniforms.uHasReflection.value = whaleView && !renderer.xr.isPresenting && camera.position.y < -1.15 && waterDepth < 31;
       if (composer && !renderer.xr.isPresenting) {
         composer.render();
       } else {
@@ -1751,6 +1789,9 @@ export function OceanWorldCanvas({
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('resize', handleResize);
       fishRig.dispose();
+      humpbacks.dispose();
+      reflection.dispose();
+      reflectionGeometry.dispose();
       surfaceGeo.dispose();
       surfaceMat.dispose();
       waterBackdrop.geometry.dispose();

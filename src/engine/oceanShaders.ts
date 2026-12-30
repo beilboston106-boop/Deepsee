@@ -1,15 +1,27 @@
 import * as THREE from 'three';
 
+export const underwaterCaustic = /* glsl */`
+  float underwaterCaustic(vec3 point, float time, float sharpness) {
+    vec2 p = (point.xz + point.y * vec2(0.48, -0.31)) * 1.29;
+    float wave = sin(p.x * 2.4 + p.y + time * 0.78 + 0.6 * sin(p.y * 2.7))
+      + sin(p.y * 2.9 - p.x * 0.7 - time * 0.93)
+      + 0.57 * sin(p.x * 3.1 - p.y * 2.4 + time * 0.48);
+    return exp(-abs(wave) * sharpness);
+  }
+`;
+
 export function createOceanSurfaceMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
       uSunDir: { value: new THREE.Vector3(0.45, 0.84, -0.32).normalize() },
-      uCameraPos: { value: new THREE.Vector3() },
       uDeepColor: { value: new THREE.Color('#021e38') },
       uShallowColor: { value: new THREE.Color('#0b6e87') },
       uSkyColor: { value: new THREE.Color('#8cd7fb') },
       uWaterColor: { value: new THREE.Color('#236e7d') },
+      uReflection: { value: null },
+      uReflectionMatrix: { value: new THREE.Matrix4() },
+      uHasReflection: { value: false },
     },
     transparent: true,
     side: THREE.DoubleSide,
@@ -43,31 +55,41 @@ export function createOceanSurfaceMaterial(): THREE.ShaderMaterial {
     fragmentShader: `
       uniform float uTime;
       uniform vec3 uSunDir;
-      uniform vec3 uCameraPos;
       uniform vec3 uDeepColor;
       uniform vec3 uShallowColor;
       uniform vec3 uSkyColor;
       uniform vec3 uWaterColor;
+      uniform sampler2D uReflection;
+      uniform mat4 uReflectionMatrix;
+      uniform bool uHasReflection;
 
       varying vec3 vWorldPos;
       varying vec3 vNormalW;
       varying float vWaveCrest;
 
-      // High-frequency liquid capillary wave normal detail
-      vec3 microRippleNormal(vec2 p, float t) {
-        float a = sin(p.x * 0.85 + t * 1.6 + sin(p.y * 0.65 - t));
-        float b = cos(p.y * 0.92 - t * 1.4 + cos(p.x * 0.78 + t * 0.9));
-        float c = sin((p.x + p.y) * 1.85 + t * 2.3) * 0.45;
-        float dx = cos(p.x * 0.85 + t * 1.6) * 0.11 + cos((p.x + p.y) * 1.85 + t * 2.3) * 0.06;
-        float dz = -sin(p.y * 0.92 - t * 1.4) * 0.11 + cos((p.x + p.y) * 1.85 + t * 2.3) * 0.06;
-        return normalize(vec3(dx + a * 0.025, 1.0, dz + b * 0.025 + c * 0.02));
+      vec2 rippleSlope(vec2 p, float t, float distanceToEye) {
+        vec2 slope = vec2(0.0);
+        vec2 a = vec2(0.78, 0.22);
+        vec2 b = vec2(-0.48, 0.98);
+        vec2 c = vec2(1.65, -1.18);
+        vec2 d = vec2(2.46, 3.03);
+        float chop = 0.56 + 0.44 * cos(p.x * 0.29 - p.y * 0.22 + t * 0.43);
+        slope += a * cos(dot(a,p) + t * 1.35 + sin(p.y * 0.45 - t * 0.64)) * 0.22;
+        slope += b * cos(dot(b,p) - t * 1.53 + sin(p.x * 0.74 + t * 0.66)) * 0.124;
+        slope += c * cos(dot(c,p) + t * 2.22) * chop * 0.058;
+        slope += d * cos(dot(d,p) - t * 2.79 + sin(p.y * 1.1)) * chop * 0.033 * exp(-distanceToEye * 0.028);
+        vec2 e = vec2(7.0, -3.8);
+        float fine = 1.0 - smoothstep(0.3, 1.7, length(fwidth(p * 6.1)));
+        slope += e * cos(dot(e,p) + t * 3.59 + sin(p.x * 2.8 + p.y)) * chop * 0.009 * fine;
+        return slope;
       }
 
       void main() {
-        vec3 microN = microRippleNormal(vWorldPos.xz, uTime);
-        vec3 N = normalize(vNormalW + vec3(microN.x, 0.0, microN.z) * 0.65);
-        vec3 V = normalize(uCameraPos - vWorldPos);
-        bool underwater = uCameraPos.y < vWorldPos.y;
+        float pathLength = length(cameraPosition - vWorldPos);
+        vec2 slope = rippleSlope(vWorldPos.xz, uTime, pathLength);
+        vec3 N = normalize(vNormalW - vec3(slope.x, 0.0, slope.y));
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        bool underwater = cameraPosition.y < vWorldPos.y;
         if (underwater) N = -N;
 
         float NdotV = max(dot(N, V), 0.0);
@@ -78,23 +100,34 @@ export function createOceanSurfaceMaterial(): THREE.ShaderMaterial {
         float specTight = pow(max(dot(N, H), 0.0), 180.0);
         float specSoft = pow(max(dot(N, H), 0.0), 28.0);
 
-        float dist = length(uCameraPos.xz - vWorldPos.xz);
+        float dist = length(cameraPosition.xz - vWorldPos.xz);
         float edgeFade = 1.0 - smoothstep(145.0, 290.0, dist);
 
         if (underwater) {
-          // Physical Snell's Window critical cone (~48.6 deg -> cos ~ 0.66)
-          float snell = smoothstep(0.625, 0.707, NdotV);
-          vec3 totalInternalRefl = mix(vec3(0.015, 0.16, 0.28), uShallowColor * 0.9, vWaveCrest * 0.65);
-          vec3 skyTransmit = mix(vec3(0.18, 0.72, 0.92), uSkyColor * 1.32, smoothstep(0.55, 0.95, NdotV));
-          vec3 causticEdge = vec3(0.45, 0.92, 1.0) * (4.0 * snell * (1.0 - snell)) * 0.13;
-          vec3 col = mix(totalInternalRefl, skyTransmit, snell)
-                   + causticEdge
-                   + vec3(1.0, 0.98, 0.92) * specTight * 1.25
-                   + vec3(0.32, 0.85, 1.0) * specSoft * 0.25;
-          float pathLength = length(uCameraPos - vWorldPos);
-          vec3 transparency = exp(-pathLength * vec3(0.054, 0.021, 0.011));
+          // The critical angle makes the surface a mirror outside Snell's window.
+          float snell = smoothstep(0.642, 0.706, NdotV);
+          vec2 p = vWorldPos.xz;
+          float fold = sin(p.x * 1.93 + p.y * 0.61 + uTime * 1.04 + sin(p.y * 0.95 - uTime * 1.18));
+          float waveLight = smoothstep(-0.23, 0.27, slope.x - slope.y + 0.10 * vWaveCrest + 0.095 * fold);
+          vec3 reflectedWater = mix(uWaterColor * 0.32, uWaterColor * 1.94 + vec3(0.006, 0.023, 0.077), waveLight);
+          if (uHasReflection) {
+            vec4 projected = uReflectionMatrix * vec4(vWorldPos.x, vWorldPos.z, 0.0, 1.0);
+            vec2 coord = projected.xy / max(0.001, projected.w);
+            coord += slope * vec2(0.19, 0.26) * (0.48 + 0.52 * exp(-pathLength * 0.055));
+            vec2 edge = smoothstep(vec2(0.0), vec2(0.055), coord) * (1.0 - smoothstep(vec2(0.945), vec2(1.0), coord));
+            vec3 reflection = texture2D(uReflection, clamp(coord, 0.0, 1.0)).rgb;
+            reflectedWater = mix(reflectedWater, reflection * vec3(0.63, 0.80, 1.19) * mix(0.53, 1.13, waveLight),
+              (0.39 + 0.29 * waveLight) * edge.x * edge.y);
+          }
+          vec3 refracted = refract(-V, N, 1.333);
+          float sunPatch = pow(max(0.0, dot(normalize(refracted + vec3(0.0, 0.001, 0.0)), uSunDir)), 9.0);
+          vec3 skyTransmit = mix(vec3(0.025, 0.19, 0.50), uSkyColor * 0.84, 0.30 + waveLight * 0.55);
+          skyTransmit += vec3(0.25, 0.41, 0.54) * sunPatch;
+          vec3 glint = vec3(0.09, 0.22, 0.49) * pow(waveLight, 6.0) * (0.20 + 0.80 * snell) * exp(-pathLength * 0.035);
+          vec3 col = mix(reflectedWater, skyTransmit, snell * 0.95) + glint;
+          vec3 transparency = exp(-pathLength * vec3(0.095, 0.041, 0.016));
           col = mix(uWaterColor, col, transparency);
-          float alpha = mix(0.82, 0.95, snell) * edgeFade * (1.0 - smoothstep(110.0, 245.0, -uCameraPos.y));
+          float alpha = mix(0.87, 0.97, snell) * edgeFade * (1.0 - smoothstep(105.0, 235.0, -cameraPosition.y));
           gl_FragColor = vec4(col, alpha);
         } else {
           // Above-water sunlit surface

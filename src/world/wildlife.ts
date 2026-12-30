@@ -12,7 +12,7 @@ export const FOOD_LABELS: Record<FoodKind, string> = {
 
 const DIET: Record<string, FoodKind> = {
   sailfish: 'baitfish', mako: 'baitfish', tuna: 'baitfish', orca: 'baitfish',
-  sperm_whale: 'squid', manta: 'plankton', oarfish: 'shrimp',
+  sperm_whale: 'squid', humpback: 'shrimp', manta: 'plankton', oarfish: 'shrimp',
   sunfish: 'jelly', anglerfish: 'shrimp', snailfish: 'shrimp', greenland_shark: 'baitfish',
 };
 

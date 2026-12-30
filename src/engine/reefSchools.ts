@@ -173,7 +173,7 @@ export function createReefSchools(reducedDetail: boolean) {
     update(elapsed: number) {
       time.value = elapsed;
       schools.forEach(({ mesh, family, clusters, fish, detail }, familyIndex) => {
-        detail.update(true, elapsed * (4.6 + family.speed * 4.1));
+        detail.update(true, elapsed * (4.6 + family.speed * 4.1), elapsed);
         fish.forEach(({ phase, offset, scale }, i) => {
           const clusterIndex = i % clusters.length;
           const center = clusters[clusterIndex];

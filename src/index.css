@@ -84,7 +84,7 @@
   text-wrap: balance;
 }
 
-.deepsee-title h1 { font-size: clamp(3.4rem, 11vw, 9.3rem); margin: 0 0 26px; }
+.deepsee-title h1 { font-size: clamp(3.4rem, 8.4vw, 8.1rem); margin: 0 0 26px; }
 .deepsee-title-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
 
 .deepsee-primary,

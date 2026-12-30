@@ -66,7 +66,7 @@ export function createWildlife(scene: THREE.Scene, anisotropy: number, onEvent: 
   const baitMeshes: THREE.InstancedMesh[] = [];
   let baitAttempted = false;
   let disposed = false;
-  const baitMotion = { phase: { value: 0 }, strength: { value: 0.075 } };
+  const baitMotion = { phase: { value: 0 }, strength: { value: 0.075 }, time: { value: 0 } };
 
   let predator: FishRig | undefined;
   let mate: FishRig | undefined;
@@ -192,6 +192,7 @@ export function createWildlife(scene: THREE.Scene, anisotropy: number, onEvent: 
       protection = Math.max(0, protection - dt);
       energy = Math.max(0, energy - dt * (sim.boostActive ? 0.86 : 0.13));
       baitMotion.phase.value = runTime * 8;
+      baitMotion.time.value = runTime;
       const style = FOOD_STYLE[diet];
       foodSlots.forEach((slot, index) => {
         const angle = runTime * (0.7 + index % 4 * 0.12) + slot.phase;

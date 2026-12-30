@@ -152,6 +152,22 @@ export function isSunlitReefSite(lat: number, lon: number): boolean {
   return Math.abs(lat - CORAL_REEF_SITE.lat) < 0.035 && Math.abs(lon - CORAL_REEF_SITE.lon) < 0.035;
 }
 
+export const HUMPBACK_SITE = {
+  id: 'maui_nui',
+  name: 'Maui Nui Whale Grounds',
+  region: 'Hawaiʻi · Central Pacific',
+  lat: 20.89,
+  lon: -156.81,
+  seafloorDepthM: 83,
+  spawnDepthM: 8,
+  isEscapeOrigin: false,
+  description: 'Blue water above a shallow channel where humpbacks overwinter with their calves.',
+} satisfies OceanLandmark;
+
+export function isHumpbackSite(lat: number, lon: number): boolean {
+  return Math.abs(lat - HUMPBACK_SITE.lat) < 0.030 && Math.abs(lon - HUMPBACK_SITE.lon) < 0.030;
+}
+
 export const OCEAN_LANDMARKS: OceanLandmark[] = [
   {
     id: 'challenger_deep',
@@ -209,6 +225,7 @@ export const OCEAN_LANDMARKS: OceanLandmark[] = [
     description: 'Tectonic trench south of Java bridging the Indian and Pacific basins.',
   },
   CORAL_REEF_SITE,
+  HUMPBACK_SITE,
   {
     id: 'tokyo_bay',
     name: 'Sagami Trough · Tokyo Approach',
@@ -454,6 +471,11 @@ export function getOceanInfo(lat: number, lon: number, currentDepthM = 0): Ocean
     const transition = Math.max(0, (reefDistance - 0.028) / 0.022);
     const blend = transition * transition * (3 - 2 * transition);
     seafloorDepthM = Math.round(CORAL_REEF_SITE.seafloorDepthM + (seafloorDepthM - CORAL_REEF_SITE.seafloorDepthM) * blend);
+  }
+  const mauiDistance = Math.hypot(lat - HUMPBACK_SITE.lat, nLon - HUMPBACK_SITE.lon);
+  if (mauiDistance < 0.18) {
+    const t = Math.max(0, (mauiDistance - 0.06) / 0.12);
+    seafloorDepthM = Math.round(HUMPBACK_SITE.seafloorDepthM + (seafloorDepthM - HUMPBACK_SITE.seafloorDepthM) * t * t * (3 - 2 * t));
   }
 
   // Real trench signatures

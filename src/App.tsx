@@ -18,8 +18,8 @@ import {
   OceanWorldCanvas,
   WorldEngineHandle,
 } from './engine/OceanWorldCanvas';
-import { MARINE_SPECIES, MarineSpecies } from './world/species';
-import { CORAL_REEF_SITE, formatEta, formatLatLon, OCEAN_LANDMARKS } from './world/earthOcean';
+import { MARINE_SPECIES, MarineSpecies, SPECIES_BY_ID } from './world/species';
+import { CORAL_REEF_SITE, HUMPBACK_SITE, formatEta, formatLatLon, OCEAN_LANDMARKS } from './world/earthOcean';
 import {
   CameraMode,
   createInitialPlayerState,
@@ -162,19 +162,20 @@ export default function App() {
   }, [showToast]);
 
   const startGame = useCallback(
-    (mode: GameMode, overrideSpecies?: MarineSpecies) => {
+    (mode: GameMode, overrideSpecies?: MarineSpecies, site = selectedOrigin) => {
       const sp = overrideSpecies || selectedSpecies;
       const habitatDepth = mode === 'wildlife' ? wildlifeHabitatDepth(sp) : undefined;
-      const goOffshore = (mode === 'escape' && selectedOrigin.id === CORAL_REEF_SITE.id)
-        || (habitatDepth !== undefined && habitatDepth >= selectedOrigin.seafloorDepthM);
-      const origin = goOffshore ? EXPLORE_ORIGINS[0] : selectedOrigin;
-      const depth = habitatDepth ?? (mode === 'escape' || origin.id === CORAL_REEF_SITE.id
+      const goOffshore = (mode === 'escape' && (site.id === CORAL_REEF_SITE.id || site.id === HUMPBACK_SITE.id))
+        || (habitatDepth !== undefined && habitatDepth >= site.seafloorDepthM);
+      const origin = goOffshore ? EXPLORE_ORIGINS[0] : site;
+      const whaleDive = origin.id === HUMPBACK_SITE.id && mode === 'voyage';
+      const depth = habitatDepth ?? (mode === 'escape' || origin.id === CORAL_REEF_SITE.id || whaleDive
         ? origin.spawnDepthM
         : Math.min(45, Math.round(origin.seafloorDepthM * 0.25)));
       setDiveOrigin(origin);
       engineRef.current?.resetRun(sp, origin.lat, origin.lon, depth, mode);
       setPendingMode(mode);
-      setPhase('loading');
+      setPhase(whaleDive ? 'playing' : 'loading');
       setMapOpen(false);
       setSpeciesModalOpen(false);
       if (document.activeElement instanceof HTMLElement) {
@@ -183,6 +184,11 @@ export default function App() {
     },
     [selectedSpecies, selectedOrigin],
   );
+
+  const startWhaleDive = useCallback(() => {
+    setCameraMode('first');
+    startGame('voyage', SPECIES_BY_ID.diver, HUMPBACK_SITE);
+  }, [startGame]);
 
   const handleToggleVR = useCallback(async () => {
     if (!engineRef.current) return;
@@ -217,7 +223,7 @@ export default function App() {
       if (phase === 'title') {
         if (e.code === 'Enter' && !speciesModalOpen && !mapOpen && e.target === document.body) {
           e.preventDefault();
-          openPicker('voyage');
+          startWhaleDive();
         } else if (e.code === 'KeyV') {
           toggleCameraMode();
         }
@@ -262,7 +268,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [phase, mapOpen, speciesModalOpen, openPicker, toggleCameraMode, handleBack]);
+  }, [phase, mapOpen, speciesModalOpen, startWhaleDive, toggleCameraMode, handleBack]);
 
   const handleSpeciesSwitch = useCallback(
     (sp: MarineSpecies) => {
@@ -345,7 +351,8 @@ export default function App() {
           <main className="deepsee-title-menu">
             <h1>Abyssal Run</h1>
             <div className="deepsee-title-actions">
-              <button type="button" className="deepsee-primary" data-gamepad-default onClick={() => openPicker('voyage')}>Choose explorer</button>
+              <button type="button" className="deepsee-primary" data-gamepad-default onClick={startWhaleDive}>Humpback dive</button>
+              <button type="button" className="deepsee-secondary" onClick={() => openPicker('voyage')}>Choose explorer</button>
               <button type="button" className="deepsee-secondary" onClick={() => openPicker('wildlife')}>Live as a fish</button>
               <button type="button" className="deepsee-secondary" onClick={() => openPicker('escape')}>Deep-sea ascent</button>
             </div>
@@ -674,7 +681,7 @@ export default function App() {
         onTvMode={setTvMode}
         onAudioChange={setAudioLevels}
         onResume={() => setPhase('playing')}
-        onRestart={() => startGame(telemetry.mode)}
+        onRestart={() => startGame(telemetry.mode, activeSpecies, diveOrigin)}
         onContinueVoyage={() => {
           engineRef.current?.teleportTo(telemetry.lat, telemetry.lon, 12);
           setPhase('playing');
